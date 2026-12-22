@@ -185,24 +185,16 @@ def _worker(cmd, target, start_mid, before_ids, usage_before, day, city="", nich
             state_path = run_dir / "state.json"
             while proc.poll() is None:
                 if time.time() - _started > _TIMEOUT:
-                    # Graceful stop first so lead_run can flush pending rows; never SIGKILL mid-write.
+                    # Hard stop after the longer timeout. lead_run checkpoints every
+                    # 20 rows; at most the current unflushed batch is lost.
                     try:
                         import signal as _sig, os as _os2
-                        _os2.killpg(proc.pid, _sig.SIGTERM)
+                        _os2.killpg(proc.pid, _sig.SIGKILL)
                     except Exception:
-                        try: proc.terminate()
+                        try: proc.kill()
                         except Exception: pass
-                    try:
-                        proc.wait(timeout=25)
-                    except Exception:
-                        try:
-                            import signal as _sig2, os as _os3
-                            _os3.killpg(proc.pid, _sig2.SIGKILL)
-                        except Exception:
-                            try: proc.kill()
-                            except Exception: pass
-                        try: proc.wait(timeout=10)
-                        except Exception: pass
+                    try: proc.wait(timeout=10)
+                    except Exception: pass
                     break
                 time.sleep(2)
                 st = read_json(str(state_path), {}) or {}
