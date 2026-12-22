@@ -170,30 +170,43 @@ def handle_text(text):
     if low.startswith("/new"):
         parts = t.split(None, 3)
         if len(parts) < 4:
-            return "usage: /new <personal|trixel> <1|2|3> <idea>  [model <id>]"
+            return "usage: /new <personal|trixel> <1|2|3> <idea>  [model=<id>] [[image: brief]]"
         track, slot, idea = parts[1].lower(), parts[2], parts[3]
-        # Optional trailing "model <id>" picks the model for this run only.
+        # Optional explicit suffixes ONLY (never bare words in an ordinary idea):
+        #   "... model=<id>"  or  "... [image: <brief>]"
         model = ""
         import re as _re
-        mm = _re.search(r"\bmodel\s+([A-Za-z0-9._:/-]+)\s*$", idea)
-        if mm:
-            model = mm.group(1)
-            idea = idea[:mm.start()].strip()
+        # Either order works: loop twice so "idea model=X [image: Y]" and
+        # "idea [image: Y] model=X" both fully extract.
+        image_brief = ""
+        for _ in range(2):
+            im = _re.search(r"\[image:\s*(.+?)\]\s*$", idea)
+            if im and not image_brief:
+                image_brief = im.group(1).strip()
+                idea = idea[:im.start()].rstrip()
+            mm = _re.search(r"\bmodel=([A-Za-z0-9._:/-]+)\s*$", idea)
+            if mm and not model:
+                model = mm.group(1)
+                idea = idea[:mm.start()].rstrip()
         argv = ["new", "--track", track, "--slot", slot, "--idea", idea]
         if model:
             argv += ["--model", model]
+        if image_brief:
+            argv += ["--image", image_brief]
         code, d = run_studio(argv)
         if not d.get("ok"):
             return "failed: " + str(d.get("error", ""))[:200]
         line = "run created: %s" % d.get("run_id")
         if model:
             line += " (model %s)" % model
+        if image_brief:
+            line += " (image: %s)" % image_brief[:60]
         return line + "\nnext: /hooks %s" % d.get("run_id")
     if low.startswith("/model"):
         import router as _router
         names = sorted(_router.named_routes())
         return ("named routes: " + (", ".join(names) or "none") +
-                "\nper run: /new <track> <slot> <idea> model <id>"
+                "\nper run: /new <track> <slot> <idea> model=<id> [image: brief]"
                 "\nproviders: tokenharbor (100+ models, e.g. tokenharbor/claude-sonnet-5.5)"
                 "\nsail: deepseek-v4.1-flash-asap|balanced|flex")
     if low.startswith("/research"):

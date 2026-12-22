@@ -94,9 +94,13 @@ def read_json(p, default=None):
 
 
 def write_json(p, d):
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w", encoding="utf-8") as f:
+    import threading as _th
+    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+    tmp = "%s.tmp.%d.%d" % (p, os.getpid(), _th.get_ident())
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=2)
+        f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, p)
 
 
 def strip_fences(s):
@@ -168,7 +172,7 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
     if not wrap:
         raise RuntimeError("04_draft.json missing")
     draft = wrap.get("draft", wrap)
-    brief = read_json(os.path.join(rdir, "brief.json")) or read_json(os.path.join(ROOT, "state", "brief.json"), {}) or {}
+    brief = read_json(os.path.join(rdir, "brief.json")) or {}
     facts = read_json(os.path.join(rdir, "02_facts.json"), {}) or {}
     W, H = (1080, 1350) if ratio == "4:5" else (1080, 1080)
     img_inputs = []
@@ -241,7 +245,7 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
     # returned zero slides (2026-12-21, 4m48s wasted). Default 12000, and a cheap
     # reasoning effort so thinking tokens do not eat the HTML budget.
     if reasoning_effort in (None, "", "low"):
-        reasoning_effort = "off"
+        reasoning_effort = "none"
     content, usage = writer.call_sail(DESIGN_SYSTEM, json.dumps(tail, ensure_ascii=False), tier=tier,
                                       mode="design_html", run_id=run_id, timeout=420, temperature=0.7,
                                       max_tokens=max_tokens, reasoning_effort=reasoning_effort,
@@ -263,7 +267,7 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
         repair = json.dumps({"task": "repair_html", "problem": "HTML was truncated or missing .slide blocks. Return the FULL corrected HTML only, complete through </html>.", "previous": html_text[-4000:]}, ensure_ascii=False)
         content, usage2 = writer.call_sail(DESIGN_SYSTEM, repair, tier=tier, mode="design_html_repair",
                                           run_id=run_id, timeout=420, temperature=0.5, max_tokens=max_tokens,
-                                          reasoning_effort="off", model=brief.get("model") or None)
+                                          reasoning_effort="none", model=brief.get("model") or None)
         try:
             open(os.path.join(rdir, "design_raw.txt"), "w", encoding="utf-8").write(content or "")
         except Exception:

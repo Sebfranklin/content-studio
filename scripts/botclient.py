@@ -159,8 +159,16 @@ class BotClient:
             r["last_error"] = str(res.get("error") or res.get("description") or "")[:200]
             if code in (401, 403):
                 write_json(HEALTH, {"state": "token_rejected", "at": time.time(), "detail": r["last_error"]})
-                remaining.append(r)
-                continue
+                if r["attempts"] >= 3:
+                    r["state"] = "failed"
+                    r["last_error"] = "token rejected (gave up after %d attempts): %s" % (r["attempts"], r["last_error"])
+                else:
+                    # Park it: do not retry until a human fixes the token.
+                    r["next_attempt_at"] = time.time() + 3600
+                    remaining.append(r)
+                pending_rest = rows[rows.index(r)+1:]
+                remaining.extend(pending_rest)
+                break
             if code == 429:
                 retry_after = 2
                 try:

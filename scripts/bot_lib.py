@@ -110,6 +110,8 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+import threading as _threading
+_SESSION_LOCK = _threading.Lock()
 SESSION_PATH = os.path.join(ROOT, "state", "active_session.json")
 BRIEF_PATH = os.path.join(ROOT, "state", "brief.json")
 POLLS_PATH = os.path.join(ROOT, "state", "polls.json")
@@ -122,6 +124,11 @@ DEFAULT_SESSION = {
 
 
 def get_session():
+    with _SESSION_LOCK:
+        return _get_session_locked()
+
+
+def _get_session_locked():
     s = read_json(SESSION_PATH, {})
     out = dict(DEFAULT_SESSION)
     out.update(s)
@@ -130,17 +137,20 @@ def get_session():
 
 def save_session(s):
     s["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    write_json(SESSION_PATH, s)
+    with _SESSION_LOCK:
+        write_json(SESSION_PATH, s)
 
 
 def get_brief():
-    b = read_json(BRIEF_PATH, {})
+    with _SESSION_LOCK:
+        b = read_json(BRIEF_PATH, {})
     return b if isinstance(b, dict) else {}
 
 
 def save_brief(b):
     b["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    write_json(BRIEF_PATH, b)
+    with _SESSION_LOCK:
+        write_json(BRIEF_PATH, b)
 
 
 def now_wat():

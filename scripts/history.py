@@ -42,6 +42,32 @@ def append_locked(track, row):
     return p
 
 
+def dedupe_append_locked(track, row):
+    """Check-then-append under ONE lock. Returns (appended, path)."""
+    p = path(track)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "a+", encoding="utf-8") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            f.seek(0)
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    old = json.loads(line)
+                except Exception:
+                    continue
+                if old.get("status") == row.get("status") and old.get("reason") == row.get("reason"):
+                    return False, p
+            f.seek(0, os.SEEK_END)
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            f.flush(); os.fsync(f.fileno())
+            return True, p
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
 def h(s):
     return hashlib.sha256(norm(s).encode()).hexdigest()[:16]
 

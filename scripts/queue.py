@@ -24,6 +24,10 @@ def qpath(name):
 
 
 def lockpath(name):
+    # Accept either a queue NAME ("agent") or a full path; never double-wrap.
+    name = str(name)
+    if name.endswith(".jsonl") or "/" in name:
+        return name + ".lock"
     return qpath(name) + ".lock"
 
 
@@ -36,12 +40,13 @@ class _Locked:
     """
     def __init__(self, path):
         self.data_path = str(path)
-        self.lock_path = lockpath(self.data_path) if not self.data_path.endswith(".lock") else self.data_path
+        self.lock_path = lockpath(self.data_path)
         self.fh = None
         self.lfh = None
 
     def __enter__(self):
         os.makedirs(os.path.dirname(self.data_path) or ".", exist_ok=True)
+        os.makedirs(os.path.dirname(self.lock_path) or ".", exist_ok=True)
         self.lfh = open(self.lock_path, "a+", encoding="utf-8")
         fcntl.flock(self.lfh.fileno(), fcntl.LOCK_EX)
         self.fh = open(self.data_path, "a+", encoding="utf-8")
@@ -127,10 +132,14 @@ def claim(name, owner, lease=90, max_attempts=3):
             if r.get("state") == "submitting":
                 # Previous owner may have died mid-send. Do NOT assume delivered:
                 # expire back to queued so it is retried (duplicate risk beats loss).
-                if r.get("lease_until", 0) < now and r.get("attempts", 0) < max_attempts:
+                if r.get("lease_until", 0) < now:
+                    if r.get("attempts", 0) >= max_attempts:
+                        r["state"] = "failed"; r["lease_until"] = 0
+                        r["error"] = "submit attempts exhausted"
+                        _rewrite(name, rows)
+                        continue
                     r["state"] = "queued"; r["owner"] = ""; r["lease_until"] = 0
                     r["error"] = "submit lease expired; returned to queued"
-                    _rewrite(name, rows)
                     chosen = r; break
                 continue
             if r.get("state") == "queued":
@@ -138,6 +147,9 @@ def claim(name, owner, lease=90, max_attempts=3):
                 break
             if r.get("state") == "claimed" and r.get("lease_until", 0) < now:
                 if r.get("attempts", 0) >= max_attempts:
+                    r["state"] = "failed"; r["lease_until"] = 0
+                    r["error"] = "attempts exhausted"
+                    _rewrite(name, rows)
                     continue
                 chosen = r
                 break
@@ -175,13 +187,13 @@ def finish(name, rec_id, owner, result=""):
     return False
 
 
-def release(name, rec_id, owner, error=""):
+def release(name, rec_id, owner, error="", max_attempts=3):
     """Return a claimed record to queued (retryable), unless it has spent its attempts."""
     with _Locked(qpath(name)) as fh:
         rows = read_all(name)
         for r in rows:
             if r.get("id") == rec_id and r.get("owner") == owner:
-                if r.get("attempts", 0) >= 3:
+                if r.get("attempts", 0) >= max_attempts:
                     r["state"] = "failed"
                 else:
                     r["state"] = "queued"

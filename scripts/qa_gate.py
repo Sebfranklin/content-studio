@@ -263,12 +263,23 @@ def auto_rewrite(path, wrapper, draft, facts, result, track, run_id):
         "facts": facts_list,
         "schema": "Return corrected JSON with the exact same format/schema as failed_draft.",
     }
+    # Per-run model (brief.model) must win here too, not just draft/design.
+    _brief_path = os.path.join(os.path.dirname(os.path.abspath(path)), "brief.json")
+    _model = None
+    try:
+        _b = json.load(open(_brief_path, encoding="utf-8"))
+        _model = _b.get("model") or None
+    except Exception:
+        pass
     content, usage = writer.call_sail(writer.REWRITE_SYSTEM, json.dumps(tail, ensure_ascii=False),
-                                      tier="balanced", mode="qa_rewrite", run_id=run_id)
+                                      tier="balanced", mode="qa_rewrite", run_id=run_id, model=_model)
     new_draft = writer.parse_json_text(content)
     # preserve wrapper metadata if the original had one
     if wrapper and "draft" in wrapper:
         wrapper["draft"] = new_draft
+        for _k in ("track", "hook", "hook_index", "visual_mode", "format"):
+            if _k in draft and _k not in new_draft:
+                new_draft[_k] = draft[_k]
         new_draft.setdefault("track", track or draft.get("track", "personal"))
         writer.write_json(path, wrapper)
     else:
@@ -306,8 +317,8 @@ def main():
             res["warnings"].append("WARN: auto-rewrite failed: " + str(e)[:150])
     # save QA record beside draft
     try:
-        with open(os.path.join(os.path.dirname(a.draft), "05_qa.json"), "w", encoding="utf-8") as f:
-            json.dump(res, f, ensure_ascii=False, indent=2)
+        import writer as _w
+        _w.write_json(os.path.join(os.path.dirname(a.draft), "05_qa.json"), res)
     except Exception:
         pass
     print(json.dumps(res, ensure_ascii=False, indent=2))

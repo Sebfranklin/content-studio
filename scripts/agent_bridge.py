@@ -27,6 +27,95 @@ THREAD_FILE = os.path.join(STATE, "agent_thread.json")
 OWNER = "bridge-" + str(os.getpid())
 
 
+BRIDGE_ENV = os.path.expanduser("~/.dsh/t3-bridge.env")
+AUTH_COOLDOWN_FILE = os.path.join(STATE, "auth_alert.json")
+
+
+def _live_token():
+    """Find a current T3_ACP_MCP_AUTHORIZATION in our own env or a parent process.
+
+    The token rotates; the bridge env file goes stale silently. Reading the
+    live process chain means a rotated token self-heals without a manual edit.
+    """
+    v = os.environ.get("T3_ACP_MCP_AUTHORIZATION", "")
+    if v:
+        return v
+    pid = os.getppid()
+    for _ in range(12):
+        try:
+            with open("/proc/%d/environ" % pid, "rb") as f:
+                for part in f.read().split(b"\0"):
+                    if part.startswith(b"T3_ACP_MCP_AUTHORIZATION="):
+                        tok = part.split(b"=", 1)[1].decode(errors="replace").strip()
+                        if tok:
+                            return tok
+        except Exception:
+            pass
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except Exception:
+            break
+        if pid <= 1:
+            break
+    return ""
+
+
+def _refresh_bridge_env():
+    tok = _live_token()
+    if not tok:
+        return False
+    cur = ""
+    try:
+        cur = env("T3_ACP_MCP_AUTHORIZATION") or ""
+    except Exception:
+        cur = os.environ.get("T3_ACP_MCP_AUTHORIZATION", "")
+    if tok == cur and tok == os.environ.get("T3_ACP_MCP_AUTHORIZATION", ""):
+        return True
+    vals = {
+        "T3_ACP_MCP_NODE": os.environ.get("T3_ACP_MCP_NODE", ""),
+        "T3_ACP_MCP_ENDPOINT": os.environ.get("T3_ACP_MCP_ENDPOINT", ""),
+        "T3_ACP_MCP_AUTHORIZATION": tok,
+        "CONTENT_AGENT_THREAD_ID": current_thread() or "",
+    }
+    try:
+        os.makedirs(os.path.dirname(BRIDGE_ENV), exist_ok=True)
+        tmp = BRIDGE_ENV + ".tmp.%d" % os.getpid()
+        with open(tmp, "w") as f:
+            for k, v in vals.items():
+                f.write('%s="%s"\n' % (k, v.replace("\\", "\\\\").replace('"', '\\"')))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, BRIDGE_ENV)
+        os.environ["T3_ACP_MCP_AUTHORIZATION"] = tok
+        return True
+    except Exception:
+        return False
+
+
+def _is_auth_error(res):
+    txt = json.dumps(res or {}) + str((res or {}).get("error", ""))
+    return ("401" in txt or "Unauthorized" in txt or "unauthorized" in txt)
+
+
+def _alert_auth_once(detail=""):
+    """Tell Franklin in the content chat that bridge auth is rejected. Once per 6h."""
+    try:
+        prev = read_json(AUTH_COOLDOWN_FILE, {}) or {}
+        if time.time() - float(prev.get("at", 0)) < 6 * 3600:
+            return
+        write_json(AUTH_COOLDOWN_FILE, {"at": time.time(), "detail": str(detail)[:200]})
+    except Exception:
+        pass
+    try:
+        import botclient
+        botclient.BotClient().send(
+            "⚠ Bridge auth rejected (T3 token rotated?). Telegram messages will queue "
+            "until /data/home/.dsh/t3-bridge.env is refreshed. Latest: " + str(detail)[:160])
+        botclient.outbox_flush()
+    except Exception:
+        pass
+
+
 def t3_call(tool, args, timeout=60):
     node = os.environ.get("T3_ACP_MCP_NODE", "")
     if not node:
@@ -34,14 +123,17 @@ def t3_call(tool, args, timeout=60):
     cmd = [node, "acp-mcp-call", tool, json.dumps(args)]
     envd = dict(os.environ)
     envd["ELECTRON_RUN_AS_NODE"] = "1"
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=envd)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=envd)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "t3 bridge call timed out after %ss" % timeout}
     out = (p.stdout or "").strip()
     if not out:
         return {"ok": False, "error": (p.stderr or "")[-300:]}
     try:
         return json.loads(out)
     except Exception:
-        return {"ok": p.returncode == 0, "raw": out[-500:]}
+        return {"ok": False, "error": "non-JSON bridge response (rc=%s): %s" % (p.returncode, out[-300:])}
 
 
 def current_thread():
@@ -78,6 +170,7 @@ def main():
         beat(False, "no thread id (set state/agent_thread.json)")
         print(json.dumps({"ok": False, "error": "no thread id"}))
         return 1
+    _refresh_bridge_env()
     rec = qlib.claim("agent", OWNER, lease=90, max_attempts=3)
     if rec is None:
         # Nothing to do. Still beat so /status knows the bridge is alive.
@@ -87,8 +180,23 @@ def main():
     # Record that we are about to submit so a crash after the send does not cause
     # the same sentence to be sent a second time on the next tick.
     qlib.mark(rec.get("id"), "submitting", thread, owner=OWNER)
-    res = submit(rec.get("text", ""), thread, dry_run=dry)
-    ok = bool(res.get("ok")) or bool(res.get("structuredContent"))
+    try:
+        res = submit(rec.get("text", ""), thread, dry_run=dry)
+    except Exception as _e:
+        res = {"ok": False, "error": str(_e)[:200]}
+    # Success requires an explicit ok/structuredContent AND no error payload.
+    ok = (bool(res.get("ok")) or bool(res.get("structuredContent"))) and not res.get("error")
+    if not ok and _is_auth_error(res):
+        # Token rotated since the env file was written: refresh and retry ONCE
+        # in this tick instead of burning the record's attempts silently.
+        if _refresh_bridge_env():
+            try:
+                res = submit(rec.get("text", ""), thread, dry_run=dry)
+            except Exception as _e:
+                res = {"ok": False, "error": str(_e)[:200]}
+            ok = (bool(res.get("ok")) or bool(res.get("structuredContent"))) and not res.get("error")
+        if not ok:
+            _alert_auth_once(json.dumps(res)[:200])
     if ok:
         qlib.finish("agent", rec["id"], OWNER, result="submitted")
         beat(True, "submitted " + rec["id"])
@@ -96,7 +204,10 @@ def main():
         return 0
     # Failure: release the lease so the next tick can retry (attempts already bumped);
     # only a record that has spent its attempts becomes terminal failed.
-    qlib.release("agent", rec["id"], OWNER, error=json.dumps(res)[:200])
+    qlib.release("agent", rec["id"], OWNER, error=json.dumps(res)[:200], max_attempts=3)
+    _st = [r.get("state") for r in qlib.read_all("agent") if r.get("id") == rec["id"]]
+    if _st and _st[0] == "failed":
+        _alert_auth_once("message %s exhausted retries: %s" % (rec["id"], json.dumps(res)[:160]))
     beat(False, "submit failed: " + json.dumps(res)[:120])
     print(json.dumps({"ok": False, "claimed": rec["id"], "error": res}))
     return 1

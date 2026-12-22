@@ -44,7 +44,7 @@ def main():
     # final PNGs
     add_copy(os.path.join(rdir, "renders"), remote + "/renders", "renders")
     # MP4 preview(s)
-    for mp4 in glob.glob(os.path.join(tdir, "*.mp4")):
+    for mp4 in glob.glob(os.path.join(WORK_TMP, "%s.*" % rid, "*.mp4")) + glob.glob(os.path.join(tdir, "*.mp4")):
         jobs.append((mp4, remote + "/" + os.path.basename(mp4), "mp4"))
     # shorts pack and JSON artifacts
     add_copy(os.path.join(rdir, "shorts"), remote + "/shorts", "shorts")
@@ -66,11 +66,15 @@ def main():
         if rc != 0:
             failed = True
     cleaned = False
-    if not failed and not a.dry_run and not a.keep_scratch and os.path.isdir(tdir):
-        # safety: only delete under WORK_TMP/<id>
-        if os.path.commonpath([os.path.abspath(tdir), os.path.abspath(WORK_TMP)]) == os.path.abspath(WORK_TMP) and os.path.basename(tdir) == rid:
-            shutil.rmtree(tdir, ignore_errors=True)
-            cleaned = not os.path.exists(tdir)
+    if not failed and not a.dry_run and not a.keep_scratch:
+        # Render now uses tmp/<rid>.<pid> + chrome-profile-<rid>.<pid>; clean all of them.
+        _targets = [tdir]
+        for _pat in ("chrome-profile-%s.*" % rid, "%s.*" % rid):
+            _targets += glob.glob(os.path.join(WORK_TMP, _pat))
+        for _t in _targets:
+            if os.path.isdir(_t) and os.path.commonpath([os.path.abspath(_t), os.path.abspath(WORK_TMP)]) == os.path.abspath(WORK_TMP):
+                shutil.rmtree(_t, ignore_errors=True)
+        cleaned = not any(os.path.exists(_t) for _t in _targets)
     print(json.dumps({"ok": not failed, "dry_run": a.dry_run, "remote": remote, "jobs": log, "cleaned": cleaned}, ensure_ascii=False))
     return 0 if not failed else 1
 

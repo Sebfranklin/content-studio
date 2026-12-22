@@ -89,7 +89,7 @@ def layout_qa(html_path, W, H, timeout=60):
           "return JSON.stringify({overlaps:ov.slice(0,8),maxY:maxY,H:window.innerHeight});"
           "})()")
     inject = "<script>window.addEventListener('load',function(){document.title=" + js + ";});</script>"
-    tmp = html_path + ".probe.html"
+    tmp = "%s.probe.%d.html" % (html_path, os.getpid())
     try:
         html = open(html_path, encoding="utf-8").read()
         open(tmp, "w", encoding="utf-8").write(html.replace("</body>", inject + "</body>"))
@@ -156,7 +156,7 @@ def main():
     a = ap.parse_args()
     rid = a.run_id
     rdir = os.path.join(ROOT, "runs", rid)
-    brief = read_json(os.path.join(rdir, "brief.json")) or read_json(os.path.join(ROOT, "state", "brief.json"), {}) or {}
+    brief = read_json(os.path.join(rdir, "brief.json")) or {}
     track = brief.get("track", "personal")
     try:
         gen = design_html.generate_design(rid, a.ratio, a.note, a.force_design)
@@ -172,10 +172,10 @@ def main():
     meta = read_json(os.path.join(rdir, "design_meta.json"), {}) or {}
     names = meta.get("slide_names") or []
     hq = html_qa(html_text, slides, track)
-    work = os.path.join(WORK_TMP, rid)
+    work = os.path.join(WORK_TMP, "%s.%d" % (rid, os.getpid()))
     slides_dir = os.path.join(work, "slides")
     os.makedirs(slides_dir, exist_ok=True)
-    profile = os.path.join(WORK_TMP, "chrome-profile-" + rid)
+    profile = os.path.join(WORK_TMP, "chrome-profile-%s.%d" % (rid, os.getpid()))
     os.makedirs(profile, exist_ok=True)
     renders_dir = os.path.join(rdir, "renders")
     os.makedirs(renders_dir, exist_ok=True)

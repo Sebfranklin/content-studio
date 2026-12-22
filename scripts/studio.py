@@ -88,7 +88,7 @@ def chosen_hook(draft, hooks, brief):
     return draft.get("hook") or (brief.get("idea") or "")[:120]
 
 
-def captions(draft, track):
+def captions(draft, track, brief=None):
     fmt = str(draft.get("format", "")).lower()
     if fmt == "short_video":
         return {"x": str(draft.get("hook", "")).strip()[:260],
@@ -115,15 +115,6 @@ def log_once(rid, brief, draft, hooks, status):
     track = brief.get("track") or "personal"
     hook = chosen_hook(draft, hooks, brief)
     reason = f"{status} chat {rid}"
-    hist = os.path.join(ROOT, "state", track, "history.jsonl")
-    if os.path.exists(hist):
-        for line in open(hist, encoding="utf-8"):
-            try:
-                row = json.loads(line)
-            except Exception:
-                continue
-            if row.get("status") == status and row.get("reason") == reason:
-                return {"ok": True, "skipped": True, "reason": reason}
     slot = brief.get("slot", "")
     pillar = brief.get("pillar") or slot_row(track, slot).get("pillar", "")
     row = {
@@ -134,11 +125,27 @@ def log_once(rid, brief, draft, hooks, status):
         "hook_hash": hist_mod.h(hook), "example_hash": "",
         "status": status, "reason": reason, "metrics": {},
     }
-    hist_mod.append_locked(track, row)
+    appended, _p = hist_mod.dedupe_append_locked(track, row)
+    if not appended:
+        return {"ok": True, "skipped": True, "reason": reason}
     return {"ok": True, "logged": row["id"], "date": row["date"], "status": status}
 
 
 SUGGEST_PATH = os.path.join(ROOT, "state", "suggestions.json")
+SUGGEST_LOCK = SUGGEST_PATH + ".lock"
+
+
+class _SuggestLock:
+    def __enter__(self):
+        import fcntl as _f
+        os.makedirs(os.path.dirname(SUGGEST_LOCK), exist_ok=True)
+        self._fh = open(SUGGEST_LOCK, "a+", encoding="utf-8")
+        _f.flock(self._fh.fileno(), _f.LOCK_EX)
+        return self
+    def __exit__(self, *exc):
+        import fcntl as _f
+        try: _f.flock(self._fh.fileno(), _f.LOCK_UN)
+        finally: self._fh.close()
 
 
 def suggestion_key(track, slot):
@@ -199,13 +206,14 @@ def get_suggestions(track, slot, refresh=False):
     record = {"track": track, "slot": str(slot), "pillar": row.get("pillar") or "?",
               "time": row.get("time") or "", "suggestions": suggestions,
               "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    data = read_json(SUGGEST_PATH, {}) or {}
-    if not isinstance(data, dict):
-        data = {}
-    data[suggestion_key(track, slot)] = record
-    today = now_wat().strftime("%Y-%m-%d")
-    data = {k: v for k, v in data.items() if str(k).startswith(today + ":")}
-    write_json(SUGGEST_PATH, data)
+    with _SuggestLock():
+        data = read_json(SUGGEST_PATH, {}) or {}
+        if not isinstance(data, dict):
+            data = {}
+        data[suggestion_key(track, slot)] = record
+        today = now_wat().strftime("%Y-%m-%d")
+        data = {k: v for k, v in data.items() if str(k).startswith(today + ":")}
+        write_json(SUGGEST_PATH, data)
     return record
 
 
@@ -253,6 +261,8 @@ def cmd_new(args):
         "track": track, "slot": str(args.slot), "pillar": row.get("pillar") or "?",
         "time": row.get("time") or "", "format": args.format, "visual": args.visual,
         "slide_count": args.count, "color_mood": args.mood, "model_tier": args.tier,
+        "image_brief": getattr(args, "image", "") or "",
+        "image_model": getattr(args, "image_model", "") or "",
         "model": getattr(args, "model", "") or "",
         "idea": idea[:2000],
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -347,12 +357,20 @@ def cmd_draft(args):
 
 def set_stage(rdir, stage, **extra):
     """Idempotent run stage marker so a crash is resumable, not repeated."""
+    import fcntl as _f
     path = os.path.join(rdir, "stage.json")
-    cur = read_json(path, {}) or {}
-    cur.update({"stage": stage, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-    cur.update(extra)
-    write_json(path, cur)
-    return cur
+    lockp = path + ".lock"
+    os.makedirs(rdir, exist_ok=True)
+    with open(lockp, "a+", encoding="utf-8") as _lf:
+        _f.flock(_lf.fileno(), _f.LOCK_EX)
+        try:
+            cur = read_json(path, {}) or {}
+            cur.update({"stage": stage, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            cur.update(extra)
+            write_json(path, cur)
+            return cur
+        finally:
+            _f.flock(_lf.fileno(), _f.LOCK_UN)
 
 
 def cmd_render(args):
@@ -367,12 +385,62 @@ def cmd_render(args):
         if not os.path.isfile(src):
             return fail("external design file not found: " + ext_html)
         shutil.copy2(src, os.path.join(rdir, "design.html"))
+        # Mark meta so render_carousel/design_html does not regenerate over it:
+        # design_html skips only when meta.signature matches sig_payload.
+        try:
+            import hashlib as _h, time as _t
+            img_inputs = []
+            _idir = os.path.join(rdir, "input")
+            if os.path.isdir(_idir):
+                for _fn in sorted(os.listdir(_idir)):
+                    _fp = os.path.join(_idir, _fn)
+                    if os.path.isfile(_fp):
+                        img_inputs.append([_fn, os.path.getmtime(_fp)])
+            _sig = _h.sha256(json.dumps({"brief": brief, "draft": draft, "ratio": getattr(args, "ratio", "1:1"),
+                                         "note": "", "images": img_inputs}, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+            write_json(os.path.join(rdir, "design_meta.json"),
+                       {"run_id": args.run_id, "signature": _sig, "ratio": getattr(args, "ratio", "1:1"),
+                        "external": True, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            set_stage(rdir, "external_design", path=src)
+        except Exception as _e:
+            return fail("external design meta failed: " + str(_e)[:200], 1)
     qa = read_json(os.path.join(rdir, "05_qa.json"), {}) or {}
     if not qa.get("passed"):
         return fail("QA has not passed; run studio.py draft again first", 2)
     fmt = str(draft.get("format", brief.get("format", "single_card"))).lower()
     track = brief.get("track") or "personal"
     files, tweets = [], []
+    # Opt-in image lane: only when the brief asked for one. One call, one file.
+    # Fails closed (no silent skip) when no image model is configured.
+    img_brief = (brief.get("image_brief") or "").strip()
+    if img_brief:
+        import antigravity_image as _agi
+        import hashlib as _hl
+        _ih = _hl.sha256((img_brief + "|" + (brief.get("image_model") or "")).encode()).hexdigest()[:8]
+        gen_path = os.path.join(rdir, "input", "generated-%s.png" % _ih)
+        if not os.path.isfile(gen_path):
+            res = _agi.generate(args.run_id, img_brief, out_name="generated-%s.png" % _ih, model=brief.get("image_model") or "")
+            if not res.get("ok"):
+                return fail("image generation failed: " + str(res.get("error", ""))[:300], 1)
+            set_stage(rdir, "image_generated", image=res.get("path"))
+    # External + image: inputs changed, refresh meta signature now (after image).
+    if ext_html and img_brief:
+        try:
+            import hashlib as _h2
+            _imgs = []
+            _idir2 = os.path.join(rdir, "input")
+            if os.path.isdir(_idir2):
+                for _fn in sorted(os.listdir(_idir2)):
+                    _fp = os.path.join(_idir2, _fn)
+                    if os.path.isfile(_fp):
+                        _imgs.append([_fn, os.path.getmtime(_fp)])
+            _sig2 = _h2.sha256(json.dumps({"brief": brief, "draft": draft, "ratio": getattr(args, "ratio", "1:1"),
+                                           "note": "", "images": _imgs}, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+            write_json(os.path.join(rdir, "design_meta.json"),
+                       {"run_id": args.run_id, "signature": _sig2, "ratio": getattr(args, "ratio", "1:1"),
+                        "external": True, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        except Exception:
+            pass
     if fmt in ("carousel", "single_card", "carousel_1x1"):
         rc, res = run_script("render_carousel.py", ["--run-id", args.run_id, "--ratio", args.ratio], 900)
         files = [o["png"] for o in (res.get("outputs") or []) if os.path.isfile(o.get("png", ""))]
@@ -380,10 +448,10 @@ def cmd_render(args):
         if not res.get("ok") and not files:
             return fail("render failed: " + str(failures or res.get("error") or "")[:300], 1)
         if failures and files:
-            hist = {} if preview else log_once(args.run_id, brief, draft, hooks, "approved")
-            return out({"ok": True, "partial": True, "preview": preview, "run_id": args.run_id,
+            # Partial render: surface the files but do NOT log approved/posted-made.
+            return out({"ok": False, "partial": True, "preview": preview, "run_id": args.run_id,
                         "format": fmt, "hook": chosen_hook(draft, hooks, brief), "files": files,
-                        "failures": failures, "history": hist}, 0)
+                        "failures": failures, "history": {}}, 1)
     elif fmt == "short_video":
         rc, res = run_script("build_shorts_pack.py", ["--run-id", args.run_id], 300)
         if not res.get("ok"):
@@ -397,14 +465,18 @@ def cmd_render(args):
             rc, res = run_script("render_carousel.py", ["--run-id", args.run_id, "--ratio", args.ratio], 900)
             files = [o["png"] for o in (res.get("outputs") or []) if os.path.isfile(o.get("png", ""))]
             failures = res.get("failures") or []
-            if failures and not files:
+            if not res.get("ok") and not files:
                 return fail("render failed: " + str(failures or res.get("error") or "")[:300], 1)
+            if failures and files:
+                return out({"ok": False, "partial": True, "run_id": args.run_id, "format": fmt,
+                            "hook": chosen_hook(draft, hooks, brief), "files": files,
+                            "tweets": tweets, "failures": failures, "history": {}}, 1)
     else:
         return fail("unknown format: " + fmt)
     hist = {} if preview else log_once(args.run_id, brief, draft, hooks, "approved")
     set_stage(rdir, "rendered", files=files, preview=preview)
     return out({"ok": True, "preview": preview, "run_id": args.run_id, "format": fmt, "hook": chosen_hook(draft, hooks, brief),
-                "files": files, "tweets": tweets, "captions": captions(draft, track),
+                "files": files, "tweets": tweets, "captions": captions(draft, track, brief),
                 "history": hist})
 
 
@@ -460,8 +532,23 @@ def cmd_remind(args):
     # Passing NOTIFY_BOT=content selects TELEGRAM_CONTENT_* in notify-done.sh.
     notify = os.path.expanduser("~/your-setup/scripts/checks/notify-done.sh")
     env = dict(os.environ); env["NOTIFY_BOT"] = "content"
-    subprocess.run(["bash", notify, msg], timeout=40, env=env)
-    return out({"ok": True, "sent": True, "message": msg, "suggestions": suggestions,
+    try:
+        # notify-done.sh always exits 0 (hook safety); delivery truth is its log line.
+        _log = os.path.expanduser("~/.dsh/agent/notify.log")
+        _before = os.path.getsize(_log) if os.path.exists(_log) else 0
+        subprocess.run(["bash", notify, msg], timeout=40, env=env, capture_output=True, text=True)
+        _sent = False
+        if os.path.exists(_log):
+            with open(_log, "rb") as _f:
+                _f.seek(_before)
+                _new = _f.read().decode(errors="replace")
+            _sent = ("bot=TELEGRAM_CONTENT_BOT_TOKEN http=200" in _new or "channel=ntfy http=200" in _new)
+            if not _sent:
+                warning = (warning + " notify not delivered: " + _new.strip().splitlines()[-1][:120] if _new.strip() else warning + " notify produced no log").strip()
+    except Exception as _e:
+        _sent = False
+        warning = (warning + " notify failed: " + str(_e)[:120]).strip()
+    return out({"ok": _sent, "sent": _sent, "message": msg, "suggestions": suggestions,
                 "warning": warning})
 
 
@@ -493,6 +580,8 @@ def main():
     p.add_argument("--mood", default="auto")
     p.add_argument("--tier", default="asap", choices=["asap", "balanced", "flex"])
     p.add_argument("--model", default="", help="explicit model id for this run; overrides config/models.yaml")
+    p.add_argument("--image", default="", help='opt-in image brief, e.g. --image "warm photo of a phone on a table, morning light". Generates ONE image at render via Antigravity.')
+    p.add_argument("--image-model", default="", help="Antigravity image model slug (overrides config/models.yaml)")
     p.set_defaults(fn=cmd_new)
 
     p = sub.add_parser("research")

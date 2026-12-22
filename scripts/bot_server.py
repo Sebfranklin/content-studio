@@ -28,6 +28,7 @@ from bot_lib import (  # noqa: E402
 import leads_bot  # noqa: E402
 
 CONTENT_POINTER = "This chat is leads only. Content runs from @contentworkflow."
+_UPDATE_LOCK = threading.Lock()
 
 
 def callback_handle(cb, session, brief):
@@ -51,7 +52,10 @@ def handle_message(msg, session, brief):
         save_session(session)
         return leads_bot.handle_custom_text(text)
 
-    if native in ("leads", "/leads", "lead", "/start", "/menu"):
+    if native.startswith("/leads import"):
+        send_msg("Leads import is not a command here. Use the Lead card buttons (Run / Custom / Retry IG / Stats), or /leads for the card.")
+        return
+    if native in ("leads", "/leads", "lead", "/start", "/menu") or native.startswith("/leads "):
         return leads_bot.show_card(session)
 
     if text:
@@ -61,6 +65,13 @@ def handle_message(msg, session, brief):
 
 
 def handle_update(update):
+    # Serialize the get->mutate->save cycle so concurrent webhook threads cannot
+    # lose awaiting=leads_custom (session snapshot taken before the lock).
+    with _UPDATE_LOCK:
+        return _handle_update_locked(update)
+
+
+def _handle_update_locked(update):
     session = get_session()
     brief = get_brief()
     if "callback_query" in update:
@@ -85,8 +96,35 @@ def handle_cron(slot):
     return {"ok": False, "error": "unknown slot"}
 
 
+SEEN_PATH = os.path.join(HERE, "..", "state", "leads_seen_updates.jsonl")
+
+
+def _load_seen():
+    ids = []
+    try:
+        for line in open(SEEN_PATH, encoding="utf-8"):
+            line = line.strip()
+            if line:
+                try: ids.append(json.loads(line)["update_id"])
+                except Exception: pass
+    except OSError:
+        pass
+    return ids[-200:]
+
+
+def _persist_seen(uid):
+    try:
+        os.makedirs(os.path.dirname(SEEN_PATH), exist_ok=True)
+        with open(SEEN_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"update_id": uid}) + "\n")
+    except OSError:
+        pass
+
+
 _seen_ids = deque(maxlen=200)
-_seen_set = set()
+_seen_set = set(_load_seen())
+for _u in list(_seen_set):
+    _seen_ids.append(_u)
 _seen_lock = threading.Lock()
 
 
@@ -99,6 +137,7 @@ def _seen_update(uid):
             _seen_set.discard(old)
         _seen_ids.append(uid)
         _seen_set.add(uid)
+        _persist_seen(uid)
         return False
 
 
@@ -171,13 +210,13 @@ class Handler(BaseHTTPRequestHandler):
         if slot != "leads":
             return self._reply(400, {"ok": False, "error": "unknown slot"})
 
-        def _run():
-            try:
-                handle_cron(slot)
-            except Exception:
-                log("cron error " + traceback.format_exc().splitlines()[-1][:200])
-        threading.Thread(target=_run, daemon=True).start()
-        return self._reply(200, {"ok": True, "slot": slot, "queued": True})
+        try:
+            res = handle_cron(slot)
+        except Exception:
+            log("cron error " + traceback.format_exc().splitlines()[-1][:200])
+            return self._reply(500, {"ok": False, "slot": slot, "error": "cron failed"})
+        code = 200 if res.get("ok") else 502
+        return self._reply(code, {"ok": bool(res.get("ok")), "slot": slot, "result": res})
 
 
 def main():

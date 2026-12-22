@@ -62,3 +62,12 @@ tokenharbor:
   model: "deepseek-v4.1-flash"
   api_key_env: "TOKENHARBOR_API_KEY"
   effort: "low"
+
+# Antigravity image lane (opt-in only). Empty model = lane disabled on purpose:
+# this install exposes text models only, so calls fail closed instead of
+# burning tokens. Set a real image slug here to enable it.
+antigravity_image:
+  base_url: ""
+  model: ""
+  api_key_env: ""
+  effort: "low"
