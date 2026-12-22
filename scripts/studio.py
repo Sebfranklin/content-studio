@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+"""studio.py - one chat-first helper for social content.
+
+Usage:
+  studio.py new --track personal --slot 1 --idea "..." [--format single_card] [--visual pure_html] [--count auto] [--mood auto] [--tier asap]
+  studio.py research RUN_ID [--topic "..."]
+  studio.py hooks RUN_ID [--count 3] [--note "..."]
+  studio.py draft RUN_ID --hook 1 [--note "..."] [--tier asap]
+  studio.py render RUN_ID [--ratio 1:1]
+  studio.py drop RUN_ID [--reason "..."]
+  studio.py posted RUN_ID
+  studio.py suggest TRACK SLOT [--refresh]
+  studio.py remind TRACK SLOT [--dry-run]
+
+Each run lives in runs/<run_id>/ and uses the existing writer, research,
+QA, render and history scripts directly. No Telegram server or shared state.
+"""
+import argparse, json, os, shutil, subprocess, sys
+from datetime import datetime, timezone, timedelta
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from state_lib import now_wat, today_slot_rows, read_json, write_json  # noqa: E402
+import history as hist_mod  # noqa: E402
+
+
+def run_script(name, args, timeout=720):
+    try:
+        p = subprocess.run([sys.executable, os.path.join(HERE, name)] + [str(x) for x in args],
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, {"ok": False, "error": f"{name} timed out after {timeout}s"}
+    raw = (p.stdout or "").strip()
+    try:
+        data = json.loads(raw) if raw else {}
+    except Exception:
+        try:
+            data = json.loads(raw.splitlines()[-1])
+        except Exception:
+            data = {"ok": p.returncode == 0, "error": (p.stderr or p.stdout)[-300:]}
+    return p.returncode, data
+
+
+def out(obj, code=0):
+    print(json.dumps(obj, ensure_ascii=False, indent=2))
+    return code
+
+
+def fail(message, code=1):
+    return out({"ok": False, "error": message}, code)
+
+
+def run_dir(rid):
+    if not rid or os.path.basename(rid) != rid:
+        raise ValueError("bad run id")
+    path = os.path.join(ROOT, "runs", rid)
+    if not os.path.isdir(path):
+        raise ValueError(f"run not found: {rid}")
+    return path
+
+
+def slot_row(track, slot):
+    for r in today_slot_rows():
+        if r.get("track") == track and str(r.get("slot")) == str(slot):
+            return r
+    return {}
+
+
+def load_run(rid):
+    rdir = run_dir(rid)
+    brief = read_json(os.path.join(rdir, "brief.json"), {}) or {}
+    wrap = read_json(os.path.join(rdir, "04_draft.json"), {}) or {}
+    draft = wrap.get("draft", wrap) if isinstance(wrap, dict) else {}
+    hooks = read_json(os.path.join(rdir, "03_hooks.json"), {}) or {}
+    return rdir, brief, draft, hooks
+
+
+def chosen_hook(draft, hooks, brief):
+    hs = hooks.get("hooks") or []
+    try:
+        i = int(draft.get("hook_index", 1)) - 1
+        if 0 <= i < len(hs):
+            return hs[i].get("hook") or draft.get("hook") or ""
+    except Exception:
+        pass
+    return draft.get("hook") or (brief.get("idea") or "")[:120]
+
+
+def captions(draft, track):
+    fmt = str(draft.get("format", "")).lower()
+    if fmt == "short_video":
+        return {"x": str(draft.get("hook", "")).strip()[:260],
+                "tiktok": str(draft.get("caption", "")).strip()[:280]}
+    slides = draft.get("slides") or []
+    head = sub = ""
+    if slides and isinstance(slides[0], dict):
+        head = str(slides[0].get("headline", "")).strip()
+        sub = str(slides[0].get("subline", "")).strip()
+    head = head or str(draft.get("hook", "")).strip()
+    if not sub and len(slides) > 1 and isinstance(slides[1], dict):
+        sub = str(slides[1].get("headline", "")).strip()
+    xt = (head + (" - " + sub if sub else ""))[:270]
+    # Tags follow the pillar, not just the track: a pure faith post is not a tech post.
+    pillar = (brief.get("pillar") or "").lower() if isinstance(brief, dict) else ""
+    if track == "personal":
+        tags = "#Faith #AI" if ("tech" in pillar or "ai" in pillar) else "#Faith #ChristianLiving"
+    else:
+        tags = "#TrixelTech #WebDesign"
+    return {"x": xt, "tiktok": (head + " " + sub + " " + tags).strip()[:300]}
+
+
+def log_once(rid, brief, draft, hooks, status):
+    track = brief.get("track") or "personal"
+    hook = chosen_hook(draft, hooks, brief)
+    reason = f"{status} chat {rid}"
+    hist = os.path.join(ROOT, "state", track, "history.jsonl")
+    if os.path.exists(hist):
+        for line in open(hist, encoding="utf-8"):
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            if row.get("status") == status and row.get("reason") == reason:
+                return {"ok": True, "skipped": True, "reason": reason}
+    slot = brief.get("slot", "")
+    pillar = brief.get("pillar") or slot_row(track, slot).get("pillar", "")
+    row = {
+        "id": "h_" + __import__("uuid").uuid4().hex[:10],
+        "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "slot": str(slot), "pillar": pillar, "topic": (brief.get("idea") or "")[:120],
+        "angle": (brief.get("idea") or "")[:120], "hook": hook,
+        "hook_hash": hist_mod.h(hook), "example_hash": "",
+        "status": status, "reason": reason, "metrics": {},
+    }
+    hist_mod.append_locked(track, row)
+    return {"ok": True, "logged": row["id"], "date": row["date"], "status": status}
+
+
+SUGGEST_PATH = os.path.join(ROOT, "state", "suggestions.json")
+
+
+def suggestion_key(track, slot):
+    return now_wat().strftime("%Y-%m-%d") + f":{track}:{slot}"
+
+
+def load_suggestions(track, slot):
+    data = read_json(SUGGEST_PATH, {}) or {}
+    return data.get(suggestion_key(track, slot)) if isinstance(data, dict) else None
+
+
+def make_suggestions(track, slot):
+    import writer
+    row = slot_row(track, slot)
+    system = writer.SYSTEM_PREFIX.get(track, writer.SYSTEM_PREFIX["personal"])
+    tail = {
+        "task": "suggest_post_ideas", "track": track, "slot": str(slot),
+        "time_wat": row.get("time") or "", "weekday": now_wat().strftime("%a"),
+        "pillar": row.get("pillar") or "?", "count": 3,
+        "history": writer.history_summary(track),
+        "schema": {"suggestions": [{"angle": "one specific post angle, <= 30 words"}]},
+        "rules": ["3 distinct angles matching the pillar and track voice", "no repeated recent hooks", "no banned phrases"],
+    }
+    prompt_system = system + "\nYou suggest post ideas only. Return valid JSON only."
+    prompt_tail = json.dumps(tail, ensure_ascii=False)
+    last_err = None
+    data = None
+    for _attempt in range(2):
+        try:
+            content, _usage = writer.call_sail(prompt_system, prompt_tail, tier="asap",
+                                               mode="suggest", run_id="", max_tokens=500)
+            data = writer.parse_json_text(content)
+            if data:
+                break
+        except Exception as e:
+            last_err = e
+            data = None
+    if not data:
+        raise last_err or RuntimeError("empty suggestion response")
+    items = data.get("suggestions") or data.get("ideas") or data.get("pitches") or []
+    suggestions = []
+    for item in items[:3]:
+        text = item.get("angle") or item.get("idea") or item.get("pitch") if isinstance(item, dict) else item
+        text = str(text or "").strip()
+        if text:
+            suggestions.append(text[:180])
+    if not suggestions:
+        raise RuntimeError("model returned no suggestions")
+    return suggestions
+
+
+def get_suggestions(track, slot, refresh=False):
+    current = None if refresh else load_suggestions(track, slot)
+    if current and current.get("suggestions"):
+        return current
+    row = slot_row(track, slot)
+    suggestions = make_suggestions(track, slot)
+    record = {"track": track, "slot": str(slot), "pillar": row.get("pillar") or "?",
+              "time": row.get("time") or "", "suggestions": suggestions,
+              "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    data = read_json(SUGGEST_PATH, {}) or {}
+    if not isinstance(data, dict):
+        data = {}
+    data[suggestion_key(track, slot)] = record
+    today = now_wat().strftime("%Y-%m-%d")
+    data = {k: v for k, v in data.items() if str(k).startswith(today + ":")}
+    write_json(SUGGEST_PATH, data)
+    return record
+
+
+def cmd_suggest(args):
+    was_cached = bool(load_suggestions(args.track, args.slot)) and not args.refresh
+    try:
+        rec = get_suggestions(args.track, args.slot, refresh=args.refresh)
+    except Exception as e:
+        return fail("suggestions failed: " + str(e)[:200], 1)
+    return out({"ok": True, "cached": was_cached,
+                "track": args.track, "slot": str(args.slot), "pillar": rec.get("pillar"),
+                "time": rec.get("time"), "suggestions": rec.get("suggestions")})
+
+
+def cmd_new(args):
+    track = args.track
+    if track not in ("personal", "trixel"):
+        return fail("track must be personal or trixel")
+    if str(args.slot) not in ("1", "2", "3"):
+        return fail("slot must be 1, 2 or 3")
+    idea = (args.idea or "").strip()
+    if not idea:
+        return fail("idea is required")
+    rc, h = run_script("history.py", ["check", "--track", track,
+                                      "--topic", idea[:120], "--hook", ""], 30)
+    if h.get("blocked"):
+        return out({"ok": False, "blocked": True,
+                    "reasons": h.get("reasons", []),
+                    "duplicate_matches": h.get("duplicate_matches", [])}, 2)
+    import uuid
+    rdir = None
+    for _ in range(20):
+        rid = now_wat().strftime("%Y%m%d-%H%M%S") + "-" + track + "-" + uuid.uuid4().hex[:4]
+        cand = os.path.join(ROOT, "runs", rid)
+        try:
+            os.makedirs(os.path.join(cand, "input"), exist_ok=False)
+            rdir = cand
+            break
+        except FileExistsError:
+            continue
+    if not rdir:
+        return fail("could not allocate a run id")
+    row = slot_row(track, args.slot)
+    brief = {
+        "track": track, "slot": str(args.slot), "pillar": row.get("pillar") or "?",
+        "time": row.get("time") or "", "format": args.format, "visual": args.visual,
+        "slide_count": args.count, "color_mood": args.mood, "model_tier": args.tier,
+        "model": getattr(args, "model", "") or "",
+        "idea": idea[:2000],
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    write_json(os.path.join(rdir, "brief.json"), brief)
+    return out({"ok": True, "run_id": rid, "run_dir": rdir, "brief": brief})
+
+
+def cmd_research(args):
+    rdir, brief, _, _ = load_run(args.run_id)
+    topic = args.topic or brief.get("idea") or ""
+    rc, res = run_script("research.py", ["--topic", topic[:500], "--run-id", args.run_id], 240)
+    facts = read_json(os.path.join(rdir, "02_facts.json"), {}) or {}
+    sources, seen = [], set()
+    exa = facts.get("exa") or {}
+    for kind in ("keywords", "news", "quotes"):
+        for it in exa.get(kind) or []:
+            if isinstance(it, dict) and it.get("url") and it["url"] not in seen:
+                seen.add(it["url"])
+                sources.append({"kind": kind, "title": it.get("title", ""), "url": it["url"],
+                                "date": it.get("date", ""), "snippet": it.get("snippet", "")})
+    errors = facts.get("errors") or res.get("errors") or []
+    mon = facts.get("monid") or {}
+    return out({"ok": bool(res.get("ok")) and not errors, "run_id": args.run_id,
+                "source_count": len(sources), "sources": sources[:6],
+                "monid": mon.get("candidates", [])[:2], "errors": errors}, 0 if res.get("ok") else 1)
+
+
+def cmd_hooks(args):
+    rdir, brief, _, _ = load_run(args.run_id)
+    set_stage(rdir, "hooks_started")
+    fpath = os.path.join(rdir, "02_facts.json")
+    if not os.path.exists(fpath):
+        write_json(fpath, {"dry_run": True, "exa": {}, "monid": {}})
+    cmd = ["--mode", "hooks", "--run-id", args.run_id, "--count", str(args.count)]
+    if args.note:
+        cmd += ["--note", args.note[:300]]
+    rc, res = run_script("writer.py", cmd, 720)
+    if not res.get("ok"):
+        return fail("hook writer failed: " + str(res.get("error", ""))[:300])
+    hooks = (read_json(os.path.join(rdir, "03_hooks.json"), {}) or {}).get("hooks") or []
+    return out({"ok": True, "run_id": args.run_id, "hooks": hooks})
+
+
+def cmd_draft(args):
+    rdir, brief, _, hooks = load_run(args.run_id)
+    set_stage(rdir, "draft_started")
+    # External lane: let the chat model write the draft itself, then the same QA,
+    # history check and render rules apply. No Sail call.
+    ext = getattr(args, "external_draft", "") or ""
+    if ext:
+        try:
+            draft_obj = json.loads(ext)
+        except Exception as e:
+            return fail("--external-draft must be JSON: " + str(e)[:120])
+        if not isinstance(draft_obj, dict):
+            return fail("--external-draft must be a JSON object")
+        draft_obj.setdefault("format", brief.get("format", "single_card"))
+        write_json(os.path.join(rdir, "04_draft.json"), {"draft": draft_obj})
+        rc, qa = run_script("qa_gate.py", ["--draft", os.path.join(rdir, "04_draft.json"),
+                                           "--facts", os.path.join(rdir, "02_facts.json"),
+                                           "--track", brief.get("track", "personal"), "--auto-rewrite"], 300)
+        return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "external": True,
+                    "draft": draft_obj, "qa": qa}, 0 if qa.get("passed") else 1)
+    hs = hooks.get("hooks") or []
+    try:
+        idx = int(args.hook)
+        hook = hs[idx - 1]["hook"]
+    except Exception:
+        return fail("pick a valid hook number from studio.py hooks")
+    if args.note:
+        brief.setdefault("alters", []).append(args.note[:300])
+        write_json(os.path.join(rdir, "brief.json"), brief)
+    rc, h = run_script("history.py", ["check", "--track", brief.get("track", "personal"),
+                                      "--topic", (brief.get("idea") or "")[:80], "--hook", hook], 30)
+    write_json(os.path.join(rdir, "history_check.json"), h)
+    if h.get("blocked"):
+        return out({"ok": False, "blocked": True, "reasons": h.get("reasons", [])}, 2)
+    tier = args.tier or brief.get("model_tier") or "asap"
+    rc, dr = run_script("writer.py", ["--mode", "draft", "--run-id", args.run_id,
+                                      "--hook-index", str(idx), "--tier", tier], 720)
+    if not dr.get("ok"):
+        return fail("draft writer failed: " + str(dr.get("error", ""))[:300])
+    rc, qa = run_script("qa_gate.py", ["--draft", os.path.join(rdir, "04_draft.json"),
+                                       "--facts", os.path.join(rdir, "02_facts.json"),
+                                       "--track", brief.get("track", "personal"), "--auto-rewrite"], 300)
+    wrap = read_json(os.path.join(rdir, "04_draft.json"), {}) or {}
+    draft = wrap.get("draft", wrap) if isinstance(wrap, dict) else {}
+    return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "hook": hook,
+                "draft": draft, "qa": qa}, 0 if qa.get("passed") else 1)
+
+
+def set_stage(rdir, stage, **extra):
+    """Idempotent run stage marker so a crash is resumable, not repeated."""
+    path = os.path.join(rdir, "stage.json")
+    cur = read_json(path, {}) or {}
+    cur.update({"stage": stage, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+    cur.update(extra)
+    write_json(path, cur)
+    return cur
+
+
+def cmd_render(args):
+    rdir, brief, draft, hooks = load_run(args.run_id)
+    preview = bool(getattr(args, "preview", False))
+    set_stage(rdir, "render_started", preview=preview)
+    # External design lane: a hand-written design.html from the chat model is used
+    # as-is; render_carousel still enforces its QA and the PNG checks.
+    ext_html = getattr(args, "external_design", "") or ""
+    if ext_html:
+        src = ext_html if os.path.isabs(ext_html) else os.path.join(os.getcwd(), ext_html)
+        if not os.path.isfile(src):
+            return fail("external design file not found: " + ext_html)
+        shutil.copy2(src, os.path.join(rdir, "design.html"))
+    qa = read_json(os.path.join(rdir, "05_qa.json"), {}) or {}
+    if not qa.get("passed"):
+        return fail("QA has not passed; run studio.py draft again first", 2)
+    fmt = str(draft.get("format", brief.get("format", "single_card"))).lower()
+    track = brief.get("track") or "personal"
+    files, tweets = [], []
+    if fmt in ("carousel", "single_card", "carousel_1x1"):
+        rc, res = run_script("render_carousel.py", ["--run-id", args.run_id, "--ratio", args.ratio], 900)
+        files = [o["png"] for o in (res.get("outputs") or []) if os.path.isfile(o.get("png", ""))]
+        failures = res.get("failures") or []
+        if not res.get("ok") and not files:
+            return fail("render failed: " + str(failures or res.get("error") or "")[:300], 1)
+        if failures and files:
+            hist = {} if preview else log_once(args.run_id, brief, draft, hooks, "approved")
+            return out({"ok": True, "partial": True, "preview": preview, "run_id": args.run_id,
+                        "format": fmt, "hook": chosen_hook(draft, hooks, brief), "files": files,
+                        "failures": failures, "history": hist}, 0)
+    elif fmt == "short_video":
+        rc, res = run_script("build_shorts_pack.py", ["--run-id", args.run_id], 300)
+        if not res.get("ok"):
+            return fail("shorts pack failed: " + str(res.get("validation_errors") or res.get("error") or "")[:300], 1)
+        outdir = os.path.join(rdir, "shorts")
+        files = [os.path.join(outdir, f) for f in sorted(os.listdir(outdir))] if os.path.isdir(outdir) else []
+    elif fmt in ("x_post", "x-post", "x_thread", "x-thread", "thread"):
+        tweets = draft.get("tweets") or [draft.get("hook", "")]
+        # One run can produce both: if a design exists, render its slides too.
+        if os.path.isfile(os.path.join(rdir, "design.html")) or brief.get("slides"):
+            rc, res = run_script("render_carousel.py", ["--run-id", args.run_id, "--ratio", args.ratio], 900)
+            files = [o["png"] for o in (res.get("outputs") or []) if os.path.isfile(o.get("png", ""))]
+            failures = res.get("failures") or []
+            if failures and not files:
+                return fail("render failed: " + str(failures or res.get("error") or "")[:300], 1)
+    else:
+        return fail("unknown format: " + fmt)
+    hist = {} if preview else log_once(args.run_id, brief, draft, hooks, "approved")
+    set_stage(rdir, "rendered", files=files, preview=preview)
+    return out({"ok": True, "preview": preview, "run_id": args.run_id, "format": fmt, "hook": chosen_hook(draft, hooks, brief),
+                "files": files, "tweets": tweets, "captions": captions(draft, track),
+                "history": hist})
+
+
+def cmd_drop(args):
+    rdir, brief, draft, hooks = load_run(args.run_id)
+    hook = chosen_hook(draft, hooks, brief)
+    track = brief.get("track") or "personal"
+    slot = brief.get("slot", "")
+    pillar = brief.get("pillar") or slot_row(track, slot).get("pillar", "")
+    rc, res = run_script("history.py", [
+        "log", "--track", track, "--slot", slot, "--pillar", pillar,
+        "--angle", (brief.get("idea") or "")[:120], "--hook", hook,
+        "--status", "rejected", "--reason", args.reason or f"dropped in chat {args.run_id}",
+    ], 30)
+    return out({"ok": bool(res.get("ok")), "run_id": args.run_id, "history": res})
+
+
+def cmd_posted(args):
+    rdir, brief, draft, hooks = load_run(args.run_id)
+    set_stage(rdir, "posted_pending")
+    hist = log_once(args.run_id, brief, draft, hooks, "posted")
+    rc, backup = run_script("backup_and_clean.py", ["--run-id", args.run_id], 600)
+    if backup.get("ok"):
+        set_stage(rdir, "posted", backup_ok=True)
+    else:
+        set_stage(rdir, "posted_pending", backup_ok=False, backup_error=str(backup.get("error", ""))[:200])
+    return out({"ok": bool(hist.get("ok")) and bool(backup.get("ok")), "run_id": args.run_id,
+                "history": hist, "backup": backup}, 0 if backup.get("ok") else 1)
+
+
+def cmd_remind(args):
+    row = slot_row(args.track, args.slot)
+    if not row:
+        return fail("unknown track/slot")
+    suggestions = []
+    warning = ""
+    try:
+        suggestions = get_suggestions(args.track, args.slot).get("suggestions") or []
+    except Exception as e:
+        warning = str(e)[:160]
+    lines = [f"Posting soon: {args.track.title()} slot {args.slot} at {row.get('time', '?')} WAT ({row.get('pillar', '?')})."]
+    if suggestions:
+        lines.append("3 ideas:")
+        lines.extend(f"{i}. {s}" for i, s in enumerate(suggestions, 1))
+        lines.append("Reply in chat with 1, 2, 3 or your own idea.")
+    else:
+        lines.append("Ideas unavailable right now. Open a chat and tell me the idea.")
+    msg = "\n".join(lines)
+    if args.dry_run:
+        return out({"ok": True, "sent": False, "message": msg, "suggestions": suggestions,
+                    "warning": warning})
+    # Content reminders MUST go to the content bot, never the formal/leads chat.
+    # Passing NOTIFY_BOT=content selects TELEGRAM_CONTENT_* in notify-done.sh.
+    notify = os.path.expanduser("~/your-setup/scripts/checks/notify-done.sh")
+    env = dict(os.environ); env["NOTIFY_BOT"] = "content"
+    subprocess.run(["bash", notify, msg], timeout=40, env=env)
+    return out({"ok": True, "sent": True, "message": msg, "suggestions": suggestions,
+                "warning": warning})
+
+
+def cmd_prep(args):
+    """Build today's digest (six pitches) without sending it. Door B sends."""
+    day = now_wat().strftime("%Y%m%d")
+    rid = day + "-prep"
+    rdir = os.path.join(ROOT, "runs", rid)
+    os.makedirs(os.path.join(rdir, "input"), exist_ok=True)
+    rc, res = run_script("writer.py", ["--mode", "pitches", "--run-id", rid], 600)
+    digest_path = os.path.join(rdir, "digest.json")
+    import state_lib
+    text = state_lib.build_digest()
+    return out({"ok": True, "run_id": rid, "digest_path": digest_path,
+                "exists": os.path.exists(digest_path), "pitches": res, "digest": text})
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Chat-first social content helper")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("new")
+    p.add_argument("--track", required=True, choices=["personal", "trixel"])
+    p.add_argument("--slot", required=True, choices=["1", "2", "3"])
+    p.add_argument("--idea", required=True)
+    p.add_argument("--format", default="single_card", choices=["single_card", "carousel", "x_post", "x_thread", "short_video"])
+    p.add_argument("--visual", default="pure_html")
+    p.add_argument("--count", default="auto")
+    p.add_argument("--mood", default="auto")
+    p.add_argument("--tier", default="asap", choices=["asap", "balanced", "flex"])
+    p.add_argument("--model", default="", help="explicit model id for this run; overrides config/models.yaml")
+    p.set_defaults(fn=cmd_new)
+
+    p = sub.add_parser("research")
+    p.add_argument("run_id")
+    p.add_argument("--topic", default="")
+    p.set_defaults(fn=cmd_research)
+
+    p = sub.add_parser("hooks")
+    p.add_argument("run_id")
+    p.add_argument("--count", type=int, default=3)
+    p.add_argument("--note", default="")
+    p.set_defaults(fn=cmd_hooks)
+
+    p = sub.add_parser("draft")
+    p.add_argument("run_id")
+    p.add_argument("--hook", required=True, type=int)
+    p.add_argument("--note", default="")
+    p.add_argument("--tier", default="", choices=["", "asap", "balanced", "flex"])
+    p.add_argument("--external-draft", default="", help="JSON draft written by the chat model; skips Sail")
+    p.set_defaults(fn=cmd_draft)
+
+    p = sub.add_parser("render")
+    p.add_argument("run_id")
+    p.add_argument("--ratio", default="1:1", choices=["1:1", "4:5"])
+    p.add_argument("--preview", action="store_true", help="render without logging approved")
+    p.add_argument("--external-design", default="", help="path to a hand-written design.html; skips Sail")
+    p.set_defaults(fn=cmd_render)
+
+    p = sub.add_parser("drop")
+    p.add_argument("run_id")
+    p.add_argument("--reason", default="")
+    p.set_defaults(fn=cmd_drop)
+
+    p = sub.add_parser("posted")
+    p.add_argument("run_id")
+    p.set_defaults(fn=cmd_posted)
+
+    p = sub.add_parser("suggest")
+    p.add_argument("track", choices=["personal", "trixel"])
+    p.add_argument("slot", choices=["1", "2", "3"])
+    p.add_argument("--refresh", action="store_true")
+    p.set_defaults(fn=cmd_suggest)
+
+    p = sub.add_parser("remind")
+    p.add_argument("track", choices=["personal", "trixel"])
+    p.add_argument("slot", choices=["1", "2", "3"])
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=cmd_remind)
+
+    p = sub.add_parser("prep")
+    p.set_defaults(fn=cmd_prep)
+
+    a = ap.parse_args()
+    try:
+        return a.fn(a)
+    except Exception as e:
+        return fail(str(e)[:300])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

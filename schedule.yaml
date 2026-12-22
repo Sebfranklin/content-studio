@@ -1,0 +1,32 @@
+# Content posting schedule. Times are WAT.
+personal:
+  slot_1:
+    pillar: faith
+    daily: true
+    note: Bible explainer / wisdom / stewardship
+  slot_2:
+    pillar: tech_rotation
+    by_weekday:
+      Mon: faith_and_tech
+      Tue: ai_and_christianity
+      Wed: motion_graphics
+      Thu: ai_and_christianity
+      Fri: open_source
+      Sat: motion_graphics
+      Sun: how_to_ai_builder
+  slot_3:
+    pillar: single_card_quote
+    daily: true
+    note: original quote / reflection / Bible verse
+
+trixel:
+  slot_1:
+    pillar: service_scope_clarity
+    daily: true
+    note: pricing, inclusions, myth vs reality
+  slot_2:
+    pillar: engineer_tip_stat_comparison
+    daily: true
+  slot_3:
+    pillar: showcase_or_workday_log
+    daily: true

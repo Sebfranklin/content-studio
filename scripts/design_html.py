@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""design_html.py - generate bespoke flyer-carousel HTML for one run via Sail.
+
+Usage: design_html.py --run-id ID [--ratio 1:1|4:5] [--note "extra direction"]
+Writes runs/<id>/design.html + design_meta.json; logs usage to usage.json.
+Exit 0 ok, 1 error.
+"""
+import argparse, hashlib, json, os, re, sys, time
+from datetime import datetime, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import writer
+
+DESIGN_SYSTEM = """You are a senior editorial art director who hand-builds bespoke social carousel HTML/CSS for Franklin. Your benchmark is the XAMEN and SCREEN TIME decks: each post feels designed for its own subject, with confident typography, real composition, inline SVG illustration, stickers/pills, offset ink shadows, halftone dots, selective color highlights and clean breathing room. NEVER output generic templates.
+
+Return ONE complete self-contained HTML document. Output ONLY HTML (no markdown fences, no explanation). Use local fonts already installed: 'Bebas Neue' / 'Anton' (condensed display), 'Work Sans' (clean body), 'Source Serif 4' (editorial serif), 'DejaVu Sans' fallback. Do not load remote fonts or remote images.
+
+STRUCTURE (must match exactly):
+- Every slide is a root child: `<div class="slide" id="s1" data-name="hook">...</div>` with exact inline CSS width/height `Wpx` x `Hpx`, position:relative, overflow:hidden.
+- Put all CSS in one `<style>` in head. No JS required. No toolbar, buttons, gallery grid or export UI.
+- body margin:0; background:#111.
+- All text and graphics positioned INSIDE .slide with absolute pixel coordinates or flex/grid INSIDE that fixed box. No vw/vh font sizes. Minimum body text 24px; safe margin >=64px from every edge. Text must never overlap other text, faces, product or be cut off.
+- One visual world per deck: same palette/type/texture across slides, but VARY composition on every slide (alternate left/right/center/split/editorial/quote layouts; never repeat one card layout on every frame).
+
+CRAFT RULES:
+- Every deck has bespoke art direction matching the emotion and topic:
+  * warning / urgent tech: deep ink + sharp red/amber punch accents, condensed display type, offset shadow.
+  * bold playful / product promo: vibrant mustard/yellow/coral/cream or crisp editorial light.
+  * faith / hope / reflection: warm cream, slate, soft gold or moody cinematic tone — vary it, do NOT default every post to black.
+  * Trixel business clarity: clean crisp light or deep ink, with Royal Blue used in tasteful accents/touches (badges, rules, pills, SVG details). NEVER force a giant flat Royal Blue wall over half the slide unless the composition truly calls for it.
+  * If a custom color/style line is supplied: honor it above generic suggestions.
+- Typography: strong display headline (Bebas Neue or Anton or Source Serif 4), clean body (Work Sans). Use sentence case or deliberate poster caps; selective color on 1-2 key words. Tight leading on display type. Tilted sticker badge/pill rotated 1-4 degrees where fitting. Subtle paper grain/halftone dots are welcome.
+- Include 1-3 crisp inline SVG spot illustrations/icons or geometric motifs per deck (e.g., phone, envelope, browser window, question mark, heart, arrow, coins, checklist) so no-photo slides still feel art-directed. Inline SVG only, positioned inside a wrapper div. Keep SVGs minimal and geometrically crisp: clean shapes, consistent stroke widths, no tangled/overlapping strokes, and never let SVG strokes or shapes overlap text.
+- ZERO hardcoded grid-line backgrounds. ZERO awkward horizontal gradient band seams. ZERO solid flat blocks overlapping or cutting through text/cards. Do not repeat the same box/card style every slide.
+- Slide 1 of a multi-slide carousel includes a small tilted pill "SWIPE →" (creative, quiet, near bottom edge, with a small SVG arrow). Single cards MUST omit all swipe cues and pointing arrows (no arrow icon, no "Swipe", no pointing hand/shape).
+- Never repeat the exact same phrase in both the body text and a badge/kicker/pill on the same slide; badge/pill text must add context or a short label, not duplicate the headline/body.
+- Final slide carries a clear next step/CTA crafted into the composition.
+- Brand: Personal track -> subtle `@thefranklinseb` only (small, bottom edge, on last slide or single card). Trixel track -> every slide MUST carry subtle `@trixeltech` in a corner OR a tiny clean logo badge; NEVER write `TRIXEL.TECH`, never print 'TrixelTech' next to a logo. Keep branding tiny and consistent on ALL Trixel slides.
+- Stickman mode: the supplied stickman image has a near-black background (RGB ~9,12,13). If you use it, use `<img src="file:///data/home/workflow/content/assets/personal/stickman-ref.png">` with CSS mask-image / -webkit-mask-image radial-gradient feathering the edges to transparent, blend it into a matching dark scene/panel or soft vignette, and NEVER leave a visible rectangular seam or box around it. If the deck is light/warm, either design a matching dark cinematic zone behind it with feathered mask or skip the image and use SVG; do not paste a black rectangle on cream.
+- Dropped input photos: if image paths are supplied, use `<div style="background-image:url('file://...');background-size:cover;background-position:center"></div>` for cover crops, never stretched img.
+- Do NOT cap slides at 4: follow the requested slide count (1 to 10). Keep total HTML concise enough to finish completely; never cut off mid-tag.
+- Accessibility: strong contrast (>=4.5:1 body, >=3:1 large display), generous empty space, readable hierarchy.
+- All quotes/claims must come from the supplied draft/facts; do not invent stats, prices or services. Trixel scope language must match supplied catalog info; never offer excluded services.
+- CONCISE BUDGET: keep total HTML under 12KB (~200 lines max). Compact CSS, reuse classes, no comments, no JS, no base64 images, minimal repeated markup. Every slide and the document MUST be fully closed (</div></div></html>) within the token budget."""
+
+
+def load_palette(track, mood):
+    """Resolve a named mood from tracks/<track>.palette.yaml into concrete colours.
+
+    Returns {"tokens": {...}, "resolved": {canvas, ink, accent}, "mood": mood} or
+    None when the mood is "auto" or unknown - the art director stays free then.
+    """
+    if not mood or mood == "auto":
+        return None
+    path = os.path.join(ROOT, "tracks", (track or "personal") + ".palette.yaml")
+    if not os.path.isfile(path):
+        return None
+    tokens, moods = {}, {}
+    section = key = None
+    for raw in open(path, encoding="utf-8"):
+        line = raw.rstrip("\n")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        k, _, v = line.strip().partition(":")
+        v = v.strip().strip('"').strip("'")
+        if indent == 0:
+            section = k
+            key = None
+        elif indent == 2 and section == "tokens":
+            tokens[k] = v
+        elif indent == 2 and section == "moods":
+            key = k
+            moods[key] = {}
+        elif indent >= 4 and section == "moods" and key:
+            moods[key][k] = v
+    chosen = moods.get(mood)
+    if chosen is None:
+        return None
+    resolved = {}
+    for role, ref in chosen.items():
+        resolved[role] = tokens.get(ref, ref)
+    return {"mood": mood, "resolved": resolved, "tokens": tokens}
+
+
+def read_json(p, default=None):
+    try:
+        return json.load(open(p, encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def write_json(p, d):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+
+
+def strip_fences(s):
+    t = (s or "").strip()
+    # pull HTML out of any ```html ... ``` block even if prose surrounds it
+    m = re.search(r"```(?:html)?\s*\n(.*?)```", t, re.S | re.I)
+    if m:
+        t = m.group(1).strip()
+    i = t.lower().find("<!doctype html")
+    if i < 0:
+        i = t.lower().find("<html")
+    if i > 0:
+        t = t[i:]
+    j = t.lower().rfind("</html>")
+    if j >= 0:
+        t = t[:j + len("</html>")]
+    return t.strip()
+
+
+def extract_slides(html_text):
+    """Extract root .slide div blocks by balanced <div> depth."""
+    out = []
+    pat = re.compile(r'<div\b[^>]*class=["\'][^"\']*\bslide\b[^"\']*["\'][^>]*>', re.I)
+    tag_re = re.compile(r'<div\b[^>]*>|</div\s*>', re.I)
+    pos = 0
+    while True:
+        m = pat.search(html_text, pos)
+        if not m:
+            break
+        start = m.start()
+        depth = 0
+        end = None
+        for tm in tag_re.finditer(html_text, start):
+            if tm.group(0).lower().startswith("</div"):
+                depth -= 1
+            else:
+                depth += 1
+            if depth == 0:
+                end = tm.end()
+                break
+        if end is None:
+            break
+        out.append(html_text[start:end])
+        pos = end
+    return out
+
+
+def html_signature(run_id, brief, draft, ratio, note):
+    payload = {"brief": brief, "draft": draft, "ratio": ratio, "note": note}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+
+
+def _facts_brief(facts):
+    if not isinstance(facts, dict):
+        return []
+    out = []
+    exa = facts.get("exa") or {}
+    for bucket in ("news", "quotes", "keywords"):
+        for it in (exa.get(bucket) or [])[:2]:
+            if isinstance(it, dict) and it.get("url"):
+                out.append({"title": (it.get("title") or "")[:100], "url": it.get("url"),
+                            "date": it.get("date", ""), "snippet": (it.get("snippet") or "")[:160]})
+    return out[:4]
+
+
+def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000, tier=None, reasoning_effort=None):
+    rdir = os.path.join(ROOT, "runs", run_id)
+    wrap = read_json(os.path.join(rdir, "04_draft.json"))
+    if not wrap:
+        raise RuntimeError("04_draft.json missing")
+    draft = wrap.get("draft", wrap)
+    brief = read_json(os.path.join(rdir, "brief.json")) or read_json(os.path.join(ROOT, "state", "brief.json"), {}) or {}
+    facts = read_json(os.path.join(rdir, "02_facts.json"), {}) or {}
+    W, H = (1080, 1350) if ratio == "4:5" else (1080, 1080)
+    img_inputs = []
+    idir = os.path.join(rdir, "input")
+    if os.path.isdir(idir):
+        for fn in sorted(os.listdir(idir)):
+            fp = os.path.join(idir, fn)
+            if os.path.isfile(fp):
+                img_inputs.append([fn, os.path.getmtime(fp)])
+    sig_payload = {"brief": brief, "draft": draft, "ratio": ratio, "note": note, "images": img_inputs}
+    sig = hashlib.sha256(json.dumps(sig_payload, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+    meta_path = os.path.join(rdir, "design_meta.json")
+    out_path = os.path.join(rdir, "design.html")
+    if not force and os.path.isfile(out_path):
+        meta = read_json(meta_path, {}) or {}
+        if meta.get("signature") == sig and meta.get("ratio") == ratio:
+            return {"ok": True, "skipped": True, "output": out_path, "meta": meta}
+    track = brief.get("track") or draft.get("track") or "personal"
+    fmt = brief.get("format") or draft.get("format") or "carousel"
+    slide_count_setting = str(brief.get("slide_count") or "auto")
+    mood = brief.get("color_mood") or "auto"
+    visual = brief.get("visual") or draft.get("visual_mode") or "pure_html"
+    imag_paths = []
+    for rel in brief.get("images") or []:
+        p = rel if os.path.isabs(rel) else os.path.join(ROOT, rel)
+        if os.path.isfile(p):
+            imag_paths.append(p)
+    input_dir = os.path.join(rdir, "input")
+    if os.path.isdir(input_dir):
+        for fn in sorted(os.listdir(input_dir)):
+            if fn.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                p = os.path.join(input_dir, fn)
+                if p not in imag_paths:
+                    imag_paths.append(p)
+    tier = tier or brief.get("model_tier") or "asap"
+    reasoning_effort = reasoning_effort or brief.get("reasoning_effort") or "low"
+    # desired count
+    if fmt in ("single_card", "single-card"):
+        n = 1
+    elif slide_count_setting in ("8+", "8"):
+        n = 8
+    elif str(slide_count_setting).isdigit():
+        n = max(1, min(10, int(slide_count_setting)))
+    elif fmt in ("x_post", "x_thread"):
+        n = 1 if str(slide_count_setting) == "auto" else max(1, min(10, int(slide_count_setting)))
+    elif fmt == "short_video":
+        n = 1
+    else:
+        n = "auto (choose 3-6 based on the story; 1-8 max)"
+    tail = {
+        "task": "bespoke_carousel_html",
+        "run_id": run_id,
+        "track": track,
+        "format": fmt,
+        "canvas": {"width": W, "height": H, "device_px": f"{W}x{H}", "safe_margin_px": 64, "export_scale": 2},
+        "slide_count": n,
+        "color_mood": mood,
+        "palette": load_palette(track, mood),
+        "custom_style": brief.get("custom_style", ""),
+        "visual_mode": visual,
+        "idea": (brief.get("idea") or "")[:600],
+        "draft": draft,
+        "facts": _facts_brief(facts),
+        "input_image_paths": imag_paths[:4],
+        "stickman_available": os.path.isfile(os.path.join(ROOT, "assets", "personal", "stickman-ref.png")),
+        "note": note[:600],
+        "required_output": "Complete <!doctype html>... document with every slide as <div class=\"slide\" ...>...</div>; no markdown fences.",
+    }
+    # HTML wants room to finish: at 7000 tokens the asap model hit the cap twice and
+    # returned zero slides (2026-12-21, 4m48s wasted). Default 12000, and a cheap
+    # reasoning effort so thinking tokens do not eat the HTML budget.
+    if reasoning_effort in (None, "", "low"):
+        reasoning_effort = "off"
+    content, usage = writer.call_sail(DESIGN_SYSTEM, json.dumps(tail, ensure_ascii=False), tier=tier,
+                                      mode="design_html", run_id=run_id, timeout=420, temperature=0.7,
+                                      max_tokens=max_tokens, reasoning_effort=reasoning_effort,
+                                      model=brief.get("model") or None)
+    try:
+        open(os.path.join(rdir, "design_raw.txt"), "w", encoding="utf-8").write(content or "")
+    except Exception:
+        pass
+    html_text = strip_fences(content)
+    slides = extract_slides(html_text)
+    truncated = "</html>" not in html_text.lower()
+    if truncated and os.path.exists(os.path.join(rdir, "design_raw.txt")):
+        try:
+            open(os.path.join(rdir, "design_raw.txt"), "a", encoding="utf-8").write("\n<!-- TRUNCATED: no </html> in first response -->\n")
+        except Exception:
+            pass
+    if not slides or truncated:
+        # one repair request with concise reminder
+        repair = json.dumps({"task": "repair_html", "problem": "HTML was truncated or missing .slide blocks. Return the FULL corrected HTML only, complete through </html>.", "previous": html_text[-4000:]}, ensure_ascii=False)
+        content, usage2 = writer.call_sail(DESIGN_SYSTEM, repair, tier=tier, mode="design_html_repair",
+                                          run_id=run_id, timeout=420, temperature=0.5, max_tokens=max_tokens,
+                                          reasoning_effort="off", model=brief.get("model") or None)
+        try:
+            open(os.path.join(rdir, "design_raw.txt"), "w", encoding="utf-8").write(content or "")
+        except Exception:
+            pass
+        html_text = strip_fences(content)
+        slides = extract_slides(html_text)
+    if not slides:
+        raise RuntimeError("design HTML had no .slide blocks")
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(html_text)
+    meta = {"run_id": run_id, "ratio": ratio, "w": W, "h": H, "signature": sig, "slide_count": len(slides),
+            "track": track, "model": usage.get("model"), "tier": usage.get("tier"),
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "usage": usage, "slide_names": [re.search(r'data-name=["\']([^"\']*)', s).group(1) if re.search(r'data-name=["\']([^"\']*)', s) else f"slide-{i+1}" for i, s in enumerate(slides)]}
+    write_json(meta_path, meta)
+    return {"ok": True, "output": out_path, "meta": meta}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run-id", required=True)
+    ap.add_argument("--ratio", default="1:1", choices=["1:1", "4:5"])
+    ap.add_argument("--note", default="")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--tier", default=None, choices=["asap", "balanced", "flex"])
+    a = ap.parse_args()
+    try:
+        res = generate_design(a.run_id, a.ratio, a.note, a.force, tier=a.tier)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": str(e)[:400]}))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

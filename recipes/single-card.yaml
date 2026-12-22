@@ -1,0 +1,8 @@
+recipe: single-card
+format: single_image
+aspect: "1:1"
+renderer: flyer-carousel
+input:
+  - quote_or_verse
+  - visual_mode
+output: single-card.html + 01-card.png

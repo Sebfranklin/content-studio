@@ -1,0 +1,9 @@
+recipe: carousel-1x1
+format: image_carousel
+aspect: "1:1"
+renderer: flyer-carousel
+slide_count: stubbed
+input:
+  - brief
+  - slides
+output: carousel.html + 01-*.png

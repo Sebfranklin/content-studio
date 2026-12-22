@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the content agent bridge every 20 seconds
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=20
+AccuracySec=5
+Persistent=false
+
+[Install]
+WantedBy=timers.target

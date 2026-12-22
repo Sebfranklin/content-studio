@@ -1,0 +1,9 @@
+recipe: short-video-videen
+format: short_video
+scope: shorts_only  # long-form video is not covered by this recipe
+renderer: videen
+input:
+  - script
+  - voice
+  - clips
+output: shorts mp4

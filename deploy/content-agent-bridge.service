@@ -1,0 +1,9 @@
+[Unit]
+Description=Content workflow agent bridge (polls the queue, hands sentences to the agent)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/home/workflow/content
+EnvironmentFile=/data/home/.dsh/t3-bridge.env
+ExecStart=/usr/bin/python3 /data/home/workflow/content/scripts/agent_bridge.py
+Environment=PYTHONUNBUFFERED=1

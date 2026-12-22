@@ -1,0 +1,22 @@
+# Named colour tokens for the personal track. Mood names resolve here; no hex
+# codes need to live in a prompt. `auto` keeps the art director's freedom.
+tokens:
+  cream: "#f6efe2"
+  slate: "#2f3a45"
+  gold: "#c8a24a"
+  ink: "#12141a"
+  paper: "#fffdf8"
+moods:
+  auto: {}
+  warm-cream:
+    canvas: cream
+    ink: slate
+    accent: gold
+  slate-gold:
+    canvas: slate
+    ink: paper
+    accent: gold
+  dark-amber:
+    canvas: ink
+    ink: cream
+    accent: gold

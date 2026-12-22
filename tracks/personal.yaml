@@ -1,0 +1,36 @@
+track: personal
+handle: "@thefranklinseb"
+timezone: WAT
+platforms: [x, tiktok]
+posting_slots_wat: ["08:00", "13:30", "19:00"]
+mission:
+  - relatable hooks first
+  - Christ-centered truth
+  - plain analogies
+  - 1-2 spotlight stats max
+stickman_ref:
+  enabled: true
+  path: /data/home/workflow/content/assets/personal/stickman-ref.png
+visual_modes:
+  - clean_light
+  - dark_amber
+  - stickman_ref
+  - ai_art_prompt
+  - custom_style
+  - dropped_image
+banlist:
+  phrases:
+    - "Here's what nobody tells you"
+    - "Unlock"
+    - "Empower"
+    - "Seamless"
+    - "Elevate"
+    - "Supercharge"
+    - "Revolutionise"
+    - "In today's fast-paced world"
+    - "Whether you're X or Y"
+    - "It's not X, it's Y"
+    - "thread 🧵"
+  rules:
+    - engagement bait
+    - excessive em-dashes

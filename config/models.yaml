@@ -1,0 +1,64 @@
+# Content model routes. A route is a name -> {base_url, model, api_key_env, effort}.
+# Change the model here; no Python edit needed. `default` is used when a task has no row.
+# base_url is an OpenAI-compatible /v1 endpoint (the Sail proxy speaks it).
+default:
+  base_url: "http://127.0.0.1:4141/v1"
+  model: "deepseek-v4.1-flash-asap"
+  api_key_env: ""
+  effort: "low"
+
+tasks:
+  hooks:
+    base_url: "http://127.0.0.1:4141/v1"
+    model: "deepseek-v4.1-flash-asap"
+    api_key_env: ""
+    effort: "low"
+  draft:
+    base_url: "http://127.0.0.1:4141/v1"
+    model: "deepseek-v4.1-flash-asap"
+    api_key_env: ""
+    effort: "low"
+  research:
+    base_url: "http://127.0.0.1:4141/v1"
+    model: "deepseek-v4.1-flash-asap"
+    api_key_env: ""
+    effort: "low"
+  design:
+    base_url: "http://127.0.0.1:4141/v1"
+    model: "deepseek-v4.1-flash-asap"
+    api_key_env: ""
+    effort: "low"
+  pitches:
+    base_url: "http://127.0.0.1:4141/v1"
+    model: "deepseek-v4.1-flash-asap"
+    api_key_env: ""
+    effort: "low"
+  chat:
+    base_url: "http://127.0.0.1:4141/v1"
+    model: "deepseek-v4.1-flash-asap"
+    api_key_env: ""
+    effort: "low"
+  intent:
+    base_url: "http://127.0.0.1:4141/v1"
+    model: "deepseek-v4.1-flash-asap"
+    api_key_env: ""
+    effort: "low"
+  qa_rewrite:
+    base_url: "http://127.0.0.1:4141/v1"
+    model: "deepseek-v4.1-flash-asap"
+    api_key_env: ""
+    effort: "low"
+  suggest:
+    base_url: "http://127.0.0.1:4141/v1"
+    model: "deepseek-v4.1-flash-asap"
+    api_key_env: ""
+    effort: "low"
+
+# TokenHarbor: one OpenAI-compatible endpoint with 100+ models (claude, gpt, gemini,
+# glm, kimi, deepseek...). Pick one per run with: /new <track> <slot> <idea> model <id>
+# The key is read from ~/.dsh/.env via state_lib.env; nothing secret is stored here.
+tokenharbor:
+  base_url: "https://tokenharbor.ai/v1"
+  model: "deepseek-v4.1-flash"
+  api_key_env: "TOKENHARBOR_API_KEY"
+  effort: "low"

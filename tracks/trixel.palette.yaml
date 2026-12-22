@@ -1,0 +1,21 @@
+# Named colour tokens for the Trixel track.
+tokens:
+  royal: "#1f4bd8"
+  ink: "#12141a"
+  paper: "#ffffff"
+  mist: "#eef2fb"
+  coral: "#ff6b5e"
+moods:
+  auto: {}
+  royal-blue:
+    canvas: paper
+    ink: ink
+    accent: royal
+  ink-royal:
+    canvas: ink
+    ink: paper
+    accent: royal
+  crisp-light:
+    canvas: mist
+    ink: ink
+    accent: coral

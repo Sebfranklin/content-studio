@@ -1,0 +1,10 @@
+recipe: x-post
+format: text_post
+platforms: [x]
+media: none
+max_chars: 280
+input:
+  - hook
+  - body
+  - cta
+output: x-post.md

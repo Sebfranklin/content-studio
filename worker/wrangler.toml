@@ -1,0 +1,8 @@
+name = "content-cron"
+main = "worker.js"
+compatibility_date = "2026-12-19"
+
+[triggers]
+crons = [
+  "0 6 * * 1,3"
+]

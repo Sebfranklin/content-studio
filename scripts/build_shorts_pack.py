@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""build_shorts_pack.py - build a Videen shorts-only pack from 04_draft.json.
+
+Usage: build_shorts_pack.py --run-id ID [--synth-aai]
+Writes runs/<id>/shorts/{videen_ops.json,tts_gemini.txt,tts_assemblyai.txt,image_prompts.txt}
+Clean Videen-ready pack only. No FFmpeg slideshow preview.
+Exit 0 ok/valid, 1 validation or build failure.
+"""
+import argparse, html, json, os, re, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+WORK_TMP = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tmp")
+CHROME_PROFILE = os.path.join(WORK_TMP, "chrome-profile")
+ALLOWED_OPS = {"patch_meta", "upsert_custom_fx", "add_track", "set_captions", "set_overlays"}
+TRANSITIONS = {"cut", "fade", "flash", "slideLeft", "zoom", "wipeUp"}
+FORBIDDEN_FX = re.compile(r"\b(window|document|localStorage|sessionStorage|indexedDB|fetch|XMLHttpRequest|WebSocket|EventSource|caches|BroadcastChannel|importScripts|navigator|eval|Function|self|globalThis|constructor|__proto__|prototype|postMessage|Worker|Blob|URL|location|parent|top|frames|opener|import)\b")
+
+
+def read_json(p, default=None):
+    try:
+        return json.load(open(p, encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def write_text(p, s):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def write_json(p, d):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+
+
+def fx_code(track):
+    if track == "trixel":
+        return ("const g=ctx.createRadialGradient(width*.5,height*.38,20,width*.5,height*.38,width*.72);"
+                "const a=(.13+.07*Math.sin(t*2.2))*params.glow;g.addColorStop(0,`rgba(29,78,216,${a})`);"
+                "g.addColorStop(1,'rgba(147,197,253,0)');ctx.fillStyle=g;ctx.fillRect(0,0,width,height);")
+    return ("for(let i=0;i<params.count;i++){const x=(rand()*width+Math.sin(t*1.7+i)*24+width)%width;"
+            "const y=((rand()*height-t*params.speed*(.55+rand()*.6))%height+height)%height;"
+            "const a=(.22+.34*rand())*(.72+.28*Math.sin(t*2+i));"
+            "ctx.fillStyle=`rgba(250,204,21,${a})`;ctx.beginPath();ctx.arc(x,y,1.4+rand()*3.1,0,6.283);ctx.fill();}")
+
+
+def split_scenes(draft, brief):
+    scenes = draft.get("scenes")
+    out = []
+    if isinstance(scenes, list) and scenes:
+        for i, s in enumerate(scenes[:6], 1):
+            if isinstance(s, dict):
+                out.append({"n": i, "visual": str(s.get("visual", "")),
+                            "on_screen": str(s.get("on_screen", "")),
+                            "duration": float(s.get("duration_s", 3) or 3)})
+    if not out:
+        script = str(draft.get("script", "")).strip()
+        parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", script) if p.strip()][:6] or ["Short video"]
+        for i, p in enumerate(parts, 1):
+            words = p.split()
+            dur = max(1.8, min(6.0, len(words) / 2.6))
+            out.append({"n": i, "visual": "", "on_screen": " ".join(words[:5]), "duration": round(dur, 2)})
+    # ensure gentle durations and <=6 scenes
+    total = sum(s["duration"] for s in out) or 1
+    for s in out:
+        s["duration"] = round(max(1.6, min(6.0, s["duration"])), 2)
+    return out[:6]
+
+
+def make_ops(track, brief, draft, scenes):
+    bg = "#07122B" if track == "trixel" else "#07090F"
+    accent = "#93C5FD" if track == "trixel" else "#FACC15"
+    accent_solid = "#1D4ED8" if track == "trixel" else "#F59E0B"
+    fx_id = "royalGlow" if track == "trixel" else "amberDust"
+    fx_params = {"glow": 0.55} if track == "trixel" else {"count": 36, "speed": 74}
+    ops = [{"op": "patch_meta", "patch": {"title": (draft.get("hook") or draft.get("format") or "Short")[:80],
+                                          "ratio": "9:16", "fps": 30, "res": "1080p", "bg": bg, "fill": True}},
+           {"op": "upsert_custom_fx", "id": fx_id, "def": {"params": fx_params, "code": fx_code(track)}}]
+    trans_seq = ["slideLeft", "zoom", "wipeUp", "flash", "fade", "cut"]
+    anim_seq = [
+        {"from": {"scale": 0.94, "x": -34, "y": 14, "rot": -1.5, "opacity": 0.72}, "to": {"scale": 1.08, "x": 10, "y": -8, "rot": 0.4, "opacity": 1}},
+        {"from": {"scale": 1.06, "x": 28, "y": -12, "rot": 1.2, "opacity": 0.8}, "to": {"scale": 1.14, "x": -8, "y": 6, "rot": -0.3, "opacity": 1}},
+        {"from": {"scale": 0.9, "x": 0, "y": 36, "rot": 0, "opacity": 0.65}, "to": {"scale": 1.1, "x": 0, "y": -10, "rot": 0.2, "opacity": 1}},
+    ]
+    t = 0.0
+    for i, s in enumerate(scenes, 1):
+        anim = anim_seq[(i - 1) % len(anim_seq)]
+        tr = {"id": f"scene_{i:02d}", "type": "card", "label": f"scene_{i:02d} (placeholder asset)", "duration": s["duration"],
+              "fit": "cover", "look": "none", "brightness": 0, "contrast": 0,
+              "anim": {"ease": "expoOut", "from": anim["from"], "to": anim["to"]},
+              "transition": {"type": trans_seq[(i - 1) % len(trans_seq)], "sec": 0.28},
+              "fx": [{"id": fx_id, "params": fx_params}],
+              "card": {"headline": "", "subtext": "", "badge": "", "bg1": bg, "bg2": bg, "accent": accent_solid,
+                       "textColor": "#FFFFFF", "layout": "visual"}}
+        ops.append({"op": "add_track", "index": i - 1, "track": tr})
+        t += s["duration"]
+    # captions from script split into short lines
+    script = str(draft.get("script", "")).strip() or str(draft.get("hook", "")).strip() or "Short video"
+    words = script.split()
+    chunks = [" ".join(words[i:i + 3]) for i in range(0, len(words), 3)][:18] or ["Short video"]
+    rate = max(1.8, min(3.2, len(words) / max(total_dur(scenes), 1)))
+    cap_items, cur = [], 0.0
+    for i, ch in enumerate(chunks, 1):
+        dur = max(0.7, min(2.6, len(ch.split()) / rate))
+        if cur >= total_dur(scenes) - 0.2:
+            break
+        dur = min(dur, max(0.5, total_dur(scenes) - cur))
+        cap_items.append({"id": f"c{i}", "text": ch, "start": round(cur, 2), "end": round(cur + dur, 2)})
+        cur += dur
+    ops.append({"op": "set_captions", "style": {"preset": "classic", "font": "DM Sans", "size": 40, "y": 0.78,
+                                                 "color": "#FFFFFF", "highlight": accent, "bg": "rgba(11,16,32,0.72)", "anim": "pop"},
+                "items": cap_items})
+    handle = "@thefranklinseb" if track == "personal" else "TrixelTech"
+    ops.append({"op": "set_overlays", "items": [
+        {"id": "o1", "kind": "pill", "text": handle, "x": 0.5, "y": 0.11, "start": 0.0, "end": round(total_dur(scenes), 2),
+         "size": 30, "color": "#FFFFFF", "bg": "rgba(15,23,42,0.78)", "anim": "glide"},
+        {"id": "o2", "kind": "headline", "text": str(draft.get("hook", ""))[:70] or "Watch this", "x": 0.5, "y": 0.24,
+         "start": 0.15, "end": min(2.8, total_dur(scenes)), "size": 52, "color": "#FFFFFF", "bg": bg, "anim": "springLand"},
+    ]})
+    return {"summary": f"Shorts-only 9:16 pack for {track}; scene_01..scene_{len(scenes):02d} ids are placeholder assets for Videen import.", "ops": ops}
+
+
+def total_dur(scenes):
+    return sum(float(s.get("duration", 3)) for s in scenes)
+
+
+def validate_ops(pack):
+    errs = []
+    ops = pack.get("ops")
+    if not isinstance(ops, list) or not ops:
+        return ["missing ops list"]
+    for op in ops:
+        if op.get("op") not in ALLOWED_OPS:
+            errs.append("disallowed op " + str(op.get("op")))
+        if op.get("op") == "patch_meta":
+            p = op.get("patch", {})
+            if p.get("ratio") != "9:16" or p.get("fps") != 30 or p.get("res") != "1080p" or p.get("fill") is not True:
+                errs.append("patch_meta bounds mismatch")
+            if p.get("bg") not in ("#07090F", "#07122B"):
+                errs.append("patch_meta bg invalid")
+        if op.get("op") == "upsert_custom_fx":
+            code = (op.get("def") or {}).get("code", "")
+            if FORBIDDEN_FX.search(code):
+                errs.append("custom fx forbidden token")
+            if len(code) > 20000:
+                errs.append("custom fx too long")
+        if op.get("op") == "add_track":
+            tr = op.get("track", {})
+            anim = tr.get("anim", {})
+            for side in ("from", "to"):
+                pose = anim.get(side, {})
+                if set(pose.keys()) != {"scale", "x", "y", "rot", "opacity"}:
+                    errs.append(f"{tr.get('id')} {side} keys mismatch")
+                if not (0.5 <= pose.get("scale", 0) <= 2.2):
+                    errs.append(f"{tr.get('id')} {side} scale out of bounds")
+                if not (-240 <= pose.get("x", 0) <= 240 and -240 <= pose.get("y", 0) <= 240):
+                    errs.append(f"{tr.get('id')} {side} x/y out of bounds")
+                if not (-35 <= pose.get("rot", 0) <= 35):
+                    errs.append(f"{tr.get('id')} {side} rot out of bounds")
+                if not (0 <= pose.get("opacity", 0) <= 1):
+                    errs.append(f"{tr.get('id')} {side} opacity out of bounds")
+            if (tr.get("transition") or {}).get("type") not in TRANSITIONS:
+                errs.append(f"{tr.get('id')} transition invalid")
+        if op.get("op") == "set_captions":
+            if (op.get("style") or {}).get("y") != 0.78:
+                errs.append("captions y must be 0.78")
+        if op.get("op") == "set_overlays":
+            for it in op.get("items", []):
+                if it.get("kind") == "pill" and abs(float(it.get("y", 0)) - 0.11) > 1e-6:
+                    errs.append("pill overlay y must be 0.11")
+                if abs(float(it.get("y", 0)) - 0.78) < 0.14:
+                    errs.append("overlay enters caption clearance")
+    return errs
+
+
+def clean_aai_text(s):
+    s = re.sub(r"<[^>]+>", "", s or "")
+    s = re.sub(r"\[[^\]]+\]", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def count_tags(s):
+    return len(re.findall(r"<[^>]+>", s or ""))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run-id", required=True)
+    ap.add_argument("--synth-aai", action="store_true")
+    a = ap.parse_args()
+    rid = a.run_id
+    rdir = os.path.join(ROOT, "runs", rid)
+    wrap = read_json(os.path.join(rdir, "04_draft.json"))
+    if not wrap:
+        print(json.dumps({"ok": False, "error": "04_draft.json missing"})); return 1
+    draft = wrap.get("draft", wrap)
+    brief = read_json(os.path.join(rdir, "brief.json")) or read_json(os.path.join(ROOT, "state", "brief.json"), {}) or {}
+    track = brief.get("track") or draft.get("track") or "personal"
+    scenes = split_scenes(draft, brief)
+    pack = make_ops(track, brief, draft, scenes)
+    errs = validate_ops(pack)
+    if errs:
+        print(json.dumps({"ok": False, "validation_errors": errs})); return 1
+    outdir = os.path.join(rdir, "shorts")
+    os.makedirs(outdir, exist_ok=True)
+    write_json(os.path.join(outdir, "videen_ops.json"), pack)
+    # TTS files
+    tg = draft.get("tts_gemini") or {}
+    style = str(tg.get("style") or "Warm, grounded, steady pace.")
+    text = str(tg.get("text") or draft.get("script") or "")
+    if count_tags(text) > 6:
+        # keep at most 6 tags, stripping extras
+        seen = [0]
+        def cap(m):
+            seen[0] += 1
+            return m.group(0) if seen[0] <= 6 else ""
+        text = re.sub(r"<[^>]+>", cap, text)
+    write_text(os.path.join(outdir, "tts_gemini.txt"), f"Style: {style}\nText: {text.strip()}\n")
+    aai = (draft.get("tts_assemblyai") or {}).get("text") or clean_aai_text(text)
+    aai_clean = clean_aai_text(aai)
+    write_text(os.path.join(outdir, "tts_assemblyai.txt"), aai_clean + "\n")
+    # image prompts only if ai art / stickman active
+    visual = str(brief.get("visual") or draft.get("visual_mode") or "").lower()
+    img_path = os.path.join(outdir, "image_prompts.txt")
+    lines = ["# Videen MCP hook placeholder: once Videen MCP is wired, generated scene images attach here as scene_01..scene_N."]
+    if visual in ("ai_art_prompt", "stickman", "stickman_ref"):
+        for s in scenes:
+            desc = s.get("visual") or s.get("on_screen") or "symbolic scene"
+            lines.append(f"Scene {s['n']:02d} (9:16, text-free, no captions): {desc}. Reserve calm empty bands at y 0.08-0.18 top and y 0.74-0.92 bottom for overlays/captions; keep subject in middle; cinematic soft light, cohesive palette.")
+    else:
+        lines.append("# AI art / stickman mode not active; enable one of those visual modes for scene prompts.")
+    write_text(img_path, "\n".join(lines) + "\n")
+    result = {"ok": True, "run_id": rid, "track": track, "output": outdir,
+              "files": sorted(os.listdir(outdir)), "scenes": len(scenes), "validation": "passed"}
+    print(json.dumps(result))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

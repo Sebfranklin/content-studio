@@ -1,0 +1,8 @@
+recipe: build-in-public
+format: post_or_thread
+platforms: [x, tiktok]
+source: scan_builds.py output
+input:
+  - shipped_commits
+  - lesson
+output: build-log post

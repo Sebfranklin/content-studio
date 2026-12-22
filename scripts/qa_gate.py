@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""qa_gate.py - zero-token deterministic QA linter for content drafts.
+
+Usage:
+  qa_gate.py --draft 04_draft.json --facts 02_facts.json [--track personal|trixel] [--auto-rewrite]
+Outputs JSON to stdout; writes 05_qa.json beside draft when --auto-rewrite/--save.
+Exit 0 pass, 1 fail.
+"""
+import argparse, json, os, re, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+CHECK_X = "/data/home/.agents/skills/x-post-writer/scripts/check_x.py"
+CHECK_TT = "/data/home/.agents/skills/tiktok-post-writer/scripts/check_tiktok.py"
+
+BANLIST = [
+    (r"here'?s\s+what\s+nobody\s+tells\s+you", "banned phrase: Here's what nobody tells you"),
+    (r"\bunlock\w*", "banned phrase: Unlock"),
+    (r"\bempower\w*", "banned phrase: Empower"),
+    (r"\bseamless\w*", "banned phrase: Seamless"),
+    (r"\belevate\w*", "banned phrase: Elevate"),
+    (r"\bsupercharge\w*", "banned phrase: Supercharge"),
+    (r"\brevolutioni[sz]e\w*", "banned phrase: Revolutionise"),
+    (r"in\s+today'?s\s+fast[- ]paced\s+world", "banned phrase: In today's fast-paced world"),
+    (r"whether\s+you'?re\s+[^.\n]{1,40}\s+or\s+[^.\n]{1,40}", "banned phrase: Whether you're X or Y"),
+    (r"\bit'?s\s+not\s+[^.\n]{1,45}[,;—-]\s*it'?s\s+", "banned phrase: It's not X, it's Y"),
+    (r"thread\s*🧵", "banned phrase: thread 🧵"),
+    (r"\blike\s+if\s+you\s+agree\b|\bcomment\s+['\"]?yes\b|\btag\s+a\s+friend\b|\bfollow\s+for\s+more\b|\bretweet\s+if\b|\brt\s+if\b|\bdrop\s+a\s+like\b", "engagement bait"),
+]
+SECTION48 = [
+    (r"\bbusiness\s+email\b", "Section 48: business email not offered"),
+    (r"\bpen(?:etration)?[\s-]?test\w*", "Section 48: pentest not offered"),
+    (r"\bcyber\s?security\s+audit\w*|\bsecurity\s+audit\w*", "Section 48: cybersecurity audit not offered"),
+    (r"\bmalware\s+monitor\w*|\bsecurity\s+monitor\w*", "Section 48: security monitoring not offered"),
+    (r"\bwhats\s?app\s+(ai|bot|bots|api)\b", "Section 48: WhatsApp AI/API not offered"),
+    (r"\bguarantee\w*\s+(rank|first[- ]page|#1)\b|\b(first[- ]page|#1)\s+guarantee\w*", "Section 48: ranking guarantee not offered"),
+    (r"\bunlimited\s+(hosting|storage|revisions?|maintenance|development|support)\b", "Section 48: unlimited promise not offered"),
+]
+
+
+def flatten_strings(obj, out=None):
+    if out is None:
+        out = []
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ("image_prompt",):
+                continue
+            flatten_strings(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            flatten_strings(v, out)
+    return out
+
+
+def units(d):
+    if isinstance(d.get("tweets"), list):
+        return [str(t) for t in d["tweets"]]
+    if isinstance(d.get("slides"), list):
+        return [str(s.get("headline", "")) + " " + str(s.get("subline", "")) for s in d["slides"] if isinstance(s, dict)]
+    if d.get("format") == "short_video":
+        return [str(d.get("script", "")), str(d.get("caption", ""))]
+    return flatten_strings(d)
+
+
+def collect_fact_items(facts):
+    items = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            if o.get("url") and (o.get("date") or o.get("publishedDate")):
+                items.append(o)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(facts)
+    return items
+
+
+def run_proc(cmd, stdin_text=None):
+    try:
+        p = subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+    except Exception as e:
+        return 99, "", str(e)
+
+
+def platform_checks(d, failures, warnings, checks):
+    fmt = str(d.get("format", "")).lower()
+    if "x" in fmt or fmt in ("thread", "x_thread"):
+        tweets = d.get("tweets")
+        if not isinstance(tweets, list) or not tweets:
+            failures.append("X format draft has no tweets[]")
+            return
+        mode = "thread" if len(tweets) > 1 else "single"
+        text = "\n\n---\n\n".join(str(t) for t in tweets)
+        rc, out, err = run_proc([sys.executable, CHECK_X, "--stdin", "--mode", mode, "--json"], text)
+        try:
+            res = json.loads(out)
+        except Exception:
+            res = {"passed": False, "critical_failures": [f"check_x failed: {(err or out)[:150]}"]}
+        checks["check_x"] = {"passed": res.get("passed"), "score": res.get("score"),
+                             "weighted_chars": (res.get("metrics") or {}).get("weighted_chars")}
+        for f in res.get("critical_failures") or []:
+            failures.append("X: " + str(f))
+        if not res.get("passed") and not (res.get("critical_failures") or []):
+            failures.append("X: checker reported FAIL")
+        for w in res.get("warnings") or []:
+            warnings.append("X warn: " + str(w)[:120])
+    if fmt == "short_video":
+        caption = str(d.get("caption", ""))
+        script = str(d.get("script", ""))
+        os.makedirs(os.path.join(ROOT, "tmp"), exist_ok=True)
+        sp = os.path.join(ROOT, "tmp", f"qa_script_{os.getpid()}.txt")
+        with open(sp, "w", encoding="utf-8") as f:
+            f.write(script)
+        kws = d.get("search_keywords") or []
+        cmd = [sys.executable, CHECK_TT, "--text", caption, "--script-file", sp, "--format", "video", "--json"]
+        if kws:
+            cmd += ["--keyword", str(kws[0])]
+        rc, out, err = run_proc(cmd)
+        try:
+            os.unlink(sp)
+        except OSError:
+            pass
+        try:
+            res = json.loads(out)
+        except Exception:
+            res = {"passed": False, "critical_failures": [f"check_tiktok failed: {(err or out)[:150]}"]}
+        checks["check_tiktok"] = {"passed": res.get("passed"), "score": res.get("score")}
+        for f in res.get("critical_failures") or []:
+            failures.append("TikTok: " + str(f))
+        if not res.get("passed") and not (res.get("critical_failures") or []):
+            failures.append("TikTok: checker reported FAIL")
+        for w in res.get("warnings") or []:
+            warnings.append("TikTok warn: " + str(w)[:120])
+
+
+NEGATION_RE = [
+    r"\bnot\s+offered\b", r"\bnot\s+included\b", r"\bdoesn'?t\s+include\b",
+    r"\bdo\s+not\s+offer\b", r"\bdon'?t\s+offer\b", r"\bdon'?t\s+build\b",
+    r"\boutside\b", r"\bexcluded\b", r"\bnever\s+promise\b", r"\bisn'?t\s+included\b",
+]
+NEG_WORD_RE = re.compile(r"[A-Za-z0-9']+")
+WORD_WINDOW = 6
+
+
+def _word_span(words, start, end):
+    first = last = None
+    for i, (ws, we) in enumerate(words):
+        if we > start and ws < end:
+            if first is None:
+                first = i
+            last = i
+    return first, last
+
+
+def _negated_matches(low, pat):
+    """Return matches of pat in low, with True when a negation phrase is within 6 words."""
+    norm = low.replace("\u2019", "'")
+    words = [(m.start(), m.end()) for m in NEG_WORD_RE.finditer(norm)]
+    neg_spans = []
+    for np in NEGATION_RE:
+        for nm in re.finditer(np, norm, re.I):
+            nf, nl = _word_span(words, nm.start(), nm.end())
+            if nf is not None:
+                neg_spans.append((nf, nl))
+    out = []
+    for m in re.finditer(pat, norm, re.I):
+        f, l = _word_span(words, m.start(), m.end())
+        if f is None:
+            out.append((m, False))
+            continue
+        neg = False
+        for nf, nl in neg_spans:
+            if nl < f:
+                between = f - nl - 1
+            elif l < nf:
+                between = nf - l - 1
+            else:
+                between = 0
+            if between <= WORD_WINDOW:
+                # also require close-enough sentence proximity (same paragraph)
+                gap = norm[words[nl][1]:words[f][0]] if nl < f else norm[words[l][1]:words[nf][0]]
+                if "\n\n" not in gap and len(gap) < 240:
+                    neg = True
+                    break
+        out.append((m, neg))
+    return out
+
+
+def evaluate(draft, facts, track):
+    failures, warnings, checks = [], [], {}
+    all_text = "\n".join(flatten_strings(draft))
+    low = all_text.lower()
+    # 1. banlist + em-dash
+    for pat, label in BANLIST:
+        if re.search(pat, low, re.I):
+            failures.append(label)
+    for u in units(draft):
+        if u.count("—") > 1:
+            failures.append("em-dash overuse: " + u.count("—").__str__() + " em-dashes in one unit")
+            break
+    # 2. Trixel Section 48
+    if (track or draft.get("track")) == "trixel":
+        for pat, label in SECTION48:
+            matches = _negated_matches(low, pat)
+            if any(not neg for _, neg in matches):
+                failures.append(label)
+    # 3. grounding
+    fact_items = collect_fact_items(facts)
+    valid_facts = [f for f in fact_items if str(f.get("url", "")).startswith("http") and f.get("date")]
+    has_stat = bool(re.search(r"\d+(?:\.\d+)?\s*%|\b\d[\d,.]*\s*percent\b", all_text, re.I))
+    has_quote = bool(re.search(r"[\"“][^\"”]{8,}[\"”]|according to\s+[A-Z]", all_text))
+    # A verbatim Bible verse is a source we can name, not an ungrounded quote.
+    # Mark it in the draft (source: "scripture") or use a book-chapter-verse pattern
+    # so the rewriter never paraphrases scripture.
+    scripture = bool(re.search(r"\b(?:Genesis|Exodus|Leviticus|Numbers|Deuteronomy|Joshua|Judges|Ruth|1\s?Samuel|2\s?Samuel|1\s?Kings|2\s?Kings|1\s?Chronicles|2\s?Chronicles|Ezra|Nehemiah|Esther|Job|Psalms?|Proverbs|Ecclesiastes|Song of (?:Solomon|Songs)|Isaiah|Jeremiah|Lamentations|Ezekiel|Daniel|Hosea|Joel|Amos|Obadiah|Jonah|Micah|Nahum|Habakkuk|Zephaniah|Haggai|Zechariah|Malachi|Matthew|Mark|Luke|John|Acts|Romans|1\s?Corinthians|2\s?Corinthians|Galatians|Ephesians|Philippians|Colossians|1\s?Thessalonians|2\s?Thessalonians|1\s?Timothy|2\s?Timothy|Titus|Philemon|Hebrews|James|1\s?Peter|2\s?Peter|1\s?John|2\s?John|3\s?John|Jude|Revelation)\s+\d{1,3}:\d{1,3}\b", all_text, re.I))
+    if (has_stat or has_quote) and not valid_facts and not scripture:
+        warnings.append("ungrounded stat/quote: no verified url+date fact in 02_facts.json")
+    checks["scripture"] = scripture
+    checks["facts_available"] = len(valid_facts)
+    # 4. typography + text hygiene (upgrade 4)
+    slides = draft.get("slides") or []
+    for i, sl in enumerate(slides):
+        if not isinstance(sl, dict):
+            continue
+        kick = (sl.get("kicker") or sl.get("pill") or "").strip().lower()
+        head = (sl.get("headline") or "").strip().lower()
+        body = (sl.get("body") or sl.get("subline") or "").strip().lower()
+        if kick and (kick == head or kick == body):
+            failures.append(f"slide {i+1}: kicker repeats the headline/body")
+        for field in ("headline", "body", "subline"):
+            txt = (sl.get(field) or "").strip()
+            words = txt.split()
+            if len(words) >= 8 and len(words[-1]) <= 2 and words[-1].lower() in ("a", "an", "the", "of", "to", "in", "on", "and", "or", "is"):
+                warnings.append(f"slide {i+1}: orphan last word in {field}: {words[-1]!r}")
+    tweets = draft.get("tweets") or []
+    for i, tw in enumerate(tweets):
+        t = tw if isinstance(tw, str) else str(tw)
+        if len(t) > 280:
+            failures.append(f"tweet {i+1}: {len(t)} chars, over 280")
+    # 4b. platform verifier
+    platform_checks(draft, failures, warnings, checks)
+    # dedupe preserving order
+    seen = set()
+    failures = [f for f in failures if not (f in seen or seen.add(f))]
+    return {"passed": not failures, "failures": failures, "warnings": warnings, "checks": checks}
+
+
+def auto_rewrite(path, wrapper, draft, facts, result, track, run_id):
+    import writer
+    facts_list = writer.collect_facts(facts)
+    tail = {
+        "task": "qa_rewrite",
+        "track": track or draft.get("track", "personal"),
+        "failed_draft": draft,
+        "fail_reasons": result["failures"],
+        "warnings": result["warnings"],
+        "facts": facts_list,
+        "schema": "Return corrected JSON with the exact same format/schema as failed_draft.",
+    }
+    content, usage = writer.call_sail(writer.REWRITE_SYSTEM, json.dumps(tail, ensure_ascii=False),
+                                      tier="balanced", mode="qa_rewrite", run_id=run_id)
+    new_draft = writer.parse_json_text(content)
+    # preserve wrapper metadata if the original had one
+    if wrapper and "draft" in wrapper:
+        wrapper["draft"] = new_draft
+        new_draft.setdefault("track", track or draft.get("track", "personal"))
+        writer.write_json(path, wrapper)
+    else:
+        writer.write_json(path, new_draft)
+    res2 = evaluate(new_draft, facts, track)
+    res2["rewritten"] = True
+    res2["rewrite_usage"] = usage
+    if not res2["passed"]:
+        res2["warnings"].append("WARN: still failing after one rewrite: " + "; ".join(res2["failures"])[:180])
+    return res2
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--draft", required=True)
+    ap.add_argument("--facts", default="")
+    ap.add_argument("--track", default="")
+    ap.add_argument("--auto-rewrite", action="store_true")
+    a = ap.parse_args()
+    wrapper = json.load(open(a.draft, encoding="utf-8"))
+    draft = wrapper.get("draft", wrapper) if isinstance(wrapper, dict) else {}
+    facts = {}
+    if a.facts and os.path.exists(a.facts):
+        facts = json.load(open(a.facts, encoding="utf-8"))
+    track = a.track or draft.get("track", "personal")
+    res = evaluate(draft, facts, track)
+    run_id = ""
+    rdir = os.path.dirname(os.path.abspath(a.draft))
+    if os.path.basename(rdir).startswith("20"):
+        run_id = os.path.basename(rdir)
+    if not res["passed"] and a.auto_rewrite:
+        try:
+            res = auto_rewrite(a.draft, wrapper, draft, facts, res, track, run_id)
+        except Exception as e:
+            res["warnings"].append("WARN: auto-rewrite failed: " + str(e)[:150])
+    # save QA record beside draft
+    try:
+        with open(os.path.join(os.path.dirname(a.draft), "05_qa.json"), "w", encoding="utf-8") as f:
+            json.dump(res, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
