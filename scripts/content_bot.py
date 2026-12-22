@@ -32,6 +32,7 @@ SEEN = os.path.join(ROOT, "state", "seen_updates.jsonl")
 AGENT_STATE = os.path.join(ROOT, "state", "agent_session.json")
 SEEN_MAX = 5000
 _seen_lock = threading.Lock()
+_INFLIGHT = set()
 
 HELP = (
     "Content workflow commands:\n"
@@ -264,7 +265,9 @@ def handle_text(text):
 
 
 def handle_update(update):
-    msg = update.get("message") or update.get("edited_message") or {}
+    if "edited_message" in update:
+        return
+    msg = update.get("message") or {}
     chat = (msg.get("chat") or {})
     if str(chat.get("id")) != str(env("TELEGRAM_CONTENT_CHAT_ID")):
         return
@@ -321,19 +324,32 @@ class Handler(BaseHTTPRequestHandler):
             update = json.loads(self._body().decode() or "{}")
         except Exception:
             return self._reply(400, {"ok": False, "error": "bad json"})
-        if _seen(update.get("update_id")):
-            return self._reply(200, {"ok": True, "duplicate": True})
-
-        def _run():
+        uid = update.get("update_id")
+        with _seen_lock:
+            _already = False
             try:
-                handle_update(update)
+                _seen_rows = [json.loads(l) for l in open(SEEN, encoding="utf-8") if l.strip()] if os.path.exists(SEEN) else []
+                _already = any(r.get("update_id") == uid for r in _seen_rows) or uid in _INFLIGHT
             except Exception:
-                try:
-                    with open(os.path.join(ROOT, "state", "content_bot.log"), "a", encoding="utf-8") as f:
-                        f.write("handler error " + traceback.format_exc().splitlines()[-1][:200] + "\n")
-                except Exception:
-                    pass
-        threading.Thread(target=_run, daemon=True).start()
+                _already = uid in _INFLIGHT
+            if _already:
+                return self._reply(200, {"ok": True, "duplicate": True})
+            if uid is not None:
+                _INFLIGHT.add(uid)
+        try:
+            handle_update(update)
+            _seen(uid)
+        except Exception:
+            try:
+                with open(os.path.join(ROOT, "state", "content_bot.log"), "a", encoding="utf-8") as f:
+                    f.write("handler error " + traceback.format_exc().splitlines()[-1][:200] + "\n")
+            except Exception:
+                pass
+            with _seen_lock:
+                _INFLIGHT.discard(uid)
+            return self._reply(500, {"ok": False, "retry": True})
+        with _seen_lock:
+            _INFLIGHT.discard(uid)
         return self._reply(200, {"ok": True})
 
 

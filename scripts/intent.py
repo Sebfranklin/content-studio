@@ -2,6 +2,10 @@
 # DEPRECATED 2026-12-21: old content button flow; not imported by the live path.
 """intent.py - typed-input-wins router so buttons never trap the user."""
 import html, json, os, re, subprocess, sys
+import os as _os
+import sys as _sys
+if True:  # dormant legacy flow: never run, even as __main__ (it sends to the formal chat)
+    raise ImportError("legacy content flow is disabled: live doors are studio.py + content_bot.py")
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))

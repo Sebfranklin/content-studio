@@ -37,9 +37,22 @@ def _live_token():
     The token rotates; the bridge env file goes stale silently. Reading the
     live process chain means a rotated token self-heals without a manual edit.
     """
-    v = os.environ.get("T3_ACP_MCP_AUTHORIZATION", "")
-    if v:
-        return v
+    # systemd timer's parent is PID 1: no live T3 env exists in this chain.
+    # The only fresh source is a token a *newer* bridge/interactive process wrote
+    # to the env file after ours was loaded. Prefer the newest token on disk
+    # over our (possibly stale) inherited copy, but never invent one.
+    try:
+        disk = {}
+        for line in open(BRIDGE_ENV, encoding="utf-8"):
+            if "=" in line:
+                k, _, v = line.strip().partition("=")
+                disk[k.strip()] = v.strip().strip('"')
+        dtok = disk.get("T3_ACP_MCP_AUTHORIZATION", "")
+        own = os.environ.get("T3_ACP_MCP_AUTHORIZATION", "")
+        if dtok and dtok != own:
+            return dtok
+    except Exception:
+        pass
     pid = os.getppid()
     for _ in range(12):
         try:
@@ -58,7 +71,7 @@ def _live_token():
             break
         if pid <= 1:
             break
-    return ""
+    return os.environ.get("T3_ACP_MCP_AUTHORIZATION", "")
 
 
 def _refresh_bridge_env():
@@ -106,11 +119,11 @@ def _alert_auth_once(detail="", kind="auth"):
     """Tell Franklin in the content chat once per 6h. kind: auth | parent."""
     try:
         prev = read_json(AUTH_COOLDOWN_FILE, {}) or {}
-        if time.time() - float(prev.get("at", 0)) < 6 * 3600:
+        key = "at_parent" if kind == "parent" else "at_auth"
+        if time.time() - float(prev.get(key, 0)) < 6 * 3600:
             return
-        write_json(AUTH_COOLDOWN_FILE, {"at": time.time(), "detail": str(detail)[:200]})
     except Exception:
-        pass
+        prev = {}
     try:
         import botclient
         if kind == "parent":
@@ -122,6 +135,13 @@ def _alert_auth_once(detail="", kind="auth"):
                    "until /data/home/.dsh/t3-bridge.env is refreshed. Latest: " + str(detail)[:160])
         botclient.BotClient().send(msg)
         botclient.outbox_flush()
+        try:
+            prev = read_json(AUTH_COOLDOWN_FILE, {}) or {}
+            prev["at_parent" if kind == "parent" else "at_auth"] = time.time()
+            prev["detail"] = str(detail)[:200]
+            write_json(AUTH_COOLDOWN_FILE, prev)
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -183,8 +203,9 @@ def main():
     _refresh_bridge_env()
     rec = qlib.claim("agent", OWNER, lease=90, max_attempts=3)
     if rec is None:
-        # Nothing to do. Still beat so /status knows the bridge is alive.
-        beat(True, "idle")
+        _prev = read_json(SESSION, {}) or {}
+        if _prev.get("state") != "down" or (time.time() - float(_prev.get("updated_at", 0)) > 600):
+            beat(True, "idle")
         print(json.dumps({"ok": True, "claimed": None}))
         return 0
     # Record that we are about to submit so a crash after the send does not cause
@@ -214,11 +235,23 @@ def main():
         return 0
     # Failure: release the lease so the next tick can retry (attempts already bumped);
     # only a record that has spent its attempts becomes terminal failed.
-    qlib.release("agent", rec["id"], OWNER, error=json.dumps(res)[:200], max_attempts=3)
+    if _is_parent_inactive(res):
+        _pc = int(rec.get("park_count", 0)) + 1
+        if _pc >= 12 or (time.time() - float(rec.get("created_at", time.time())) > 24 * 3600):
+            qlib.release("agent", rec["id"], OWNER,
+                         error="parent inactive after %d parks / 24h: %s" % (_pc, json.dumps(res)[:160]),
+                         max_attempts=1)
+            _alert_auth_once("message %s exhausted parent parks: %s" % (rec["id"], json.dumps(res)[:160]),
+                             kind="parent")
+        else:
+            qlib.release("agent", rec["id"], OWNER, error=json.dumps(res)[:200],
+                         max_attempts=10**9, park_seconds=120, park_count=_pc)
+    else:
+        qlib.release("agent", rec["id"], OWNER, error=json.dumps(res)[:200], max_attempts=3)
     _st = [r.get("state") for r in qlib.read_all("agent") if r.get("id") == rec["id"]]
-    if _st and _st[0] == "failed":
+    if _st and _st[0] == "failed" and not _is_parent_inactive(res):
         _alert_auth_once("message %s exhausted retries: %s" % (rec["id"], json.dumps(res)[:160]),
-                         kind="parent" if _is_parent_inactive(res) else "auth")
+                         kind="auth")
     beat(False, "submit failed: " + json.dumps(res)[:120])
     print(json.dumps({"ok": False, "claimed": rec["id"], "error": res}))
     return 1

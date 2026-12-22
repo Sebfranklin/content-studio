@@ -118,17 +118,26 @@ def parse_custom(text):
         tokens = tokens[:-1]
     if not tokens:
         return 20, "", ""
-    phrase = " ".join(tokens)
     city, niche = "", ""
-    low = phrase.lower()
+    remaining = list(tokens)
+    low_tokens = [t.lower() for t in remaining]
     for c in sorted(CITY_WORDS, key=len, reverse=True):
-        if low == c.lower() or low.startswith(c.lower() + " "):
+        c_tokens = c.lower().split()
+        n = len(c_tokens)
+        found_at = None
+        for i in range(0, len(low_tokens) - n + 1):
+            if low_tokens[i:i + n] == c_tokens:
+                found_at = i
+                break
+        if found_at is not None:
             city = c
-            niche = phrase[len(c):].strip()
+            remaining = remaining[:found_at] + remaining[found_at + n:]
             break
-    if not city:
-        city = tokens[0]
-        niche = " ".join(tokens[1:]).strip()
+    if city:
+        niche = " ".join(remaining).strip()
+    else:
+        city = remaining[0] if remaining else ""
+        niche = " ".join(remaining[1:]).strip()
     return count, city, niche
 
 
@@ -166,11 +175,35 @@ def _worker(cmd, target, start_mid, before_ids, usage_before, day, city="", nich
         with open(log_path, "a", encoding="utf-8") as lf:
             lf.write(f"\n--- leads_bot start {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
             lf.flush()
+            import os as _os
             proc = subprocess.Popen(cmd, cwd=str(LEADS_DIR), stdout=lf,
-                                    stderr=subprocess.STDOUT, text=True)
+                                    stderr=subprocess.STDOUT, text=True,
+                                    start_new_session=True)
             last_prog = 0
+            _started = time.time()
+            _TIMEOUT = 3600
             state_path = run_dir / "state.json"
             while proc.poll() is None:
+                if time.time() - _started > _TIMEOUT:
+                    # Graceful stop first so lead_run can flush pending rows; never SIGKILL mid-write.
+                    try:
+                        import signal as _sig, os as _os2
+                        _os2.killpg(proc.pid, _sig.SIGTERM)
+                    except Exception:
+                        try: proc.terminate()
+                        except Exception: pass
+                    try:
+                        proc.wait(timeout=25)
+                    except Exception:
+                        try:
+                            import signal as _sig2, os as _os3
+                            _os3.killpg(proc.pid, _sig2.SIGKILL)
+                        except Exception:
+                            try: proc.kill()
+                            except Exception: pass
+                        try: proc.wait(timeout=10)
+                        except Exception: pass
+                    break
                 time.sleep(2)
                 st = read_json(str(state_path), {}) or {}
                 n = int(st.get("new_added") or 0)

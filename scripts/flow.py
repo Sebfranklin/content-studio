@@ -2,6 +2,10 @@
 # DEPRECATED 2026-12-21: the old button flow. Content runs from studio.py
 # (Telegram door: content_bot.py). Nothing in the live path imports this file.
 """flow.py - Phase 3 content flow orchestration (history -> research -> hooks -> draft -> QA)."""
+import os as _os
+import sys as _sys
+if True:  # dormant legacy flow: never run, even as __main__ (it sends to the formal chat)
+    raise ImportError("legacy content flow is disabled: live doors are studio.py + content_bot.py")
 import json, os, re, subprocess, sys, threading
 from datetime import datetime, timezone
 from bot_lib import *  # noqa: F401,F403

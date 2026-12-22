@@ -2,6 +2,10 @@
 # DEPRECATED 2026-12-21: old content button flow; not imported by the live path.
 """ui.py - compact native Telegram wizard UI (HTML, horizontal buttons, one live panel)."""
 import html as _html
+import os as _os
+import sys as _sys
+if True:  # dormant legacy flow: never run, even as __main__ (it sends to the formal chat)
+    raise ImportError("legacy content flow is disabled: live doors are studio.py + content_bot.py")
 import os, shutil, subprocess, urllib.request
 from bot_lib import *  # noqa: F401,F403
 

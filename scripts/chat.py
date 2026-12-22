@@ -2,6 +2,10 @@
 # DEPRECATED 2026-12-21: old content button flow; not imported by the live path.
 """chat.py - free-form Telegram agent chat on Sail asap/balanced (read-only context)."""
 import json, os, re, subprocess, sys
+import os as _os
+import sys as _sys
+if True:  # dormant legacy flow: never run, even as __main__ (it sends to the formal chat)
+    raise ImportError("legacy content flow is disabled: live doors are studio.py + content_bot.py")
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))

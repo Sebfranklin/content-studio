@@ -4,5 +4,5 @@ compatibility_date = "2026-12-19"
 
 [triggers]
 crons = [
-  "0 6 * * 1,3"
+  "0 7 * * 1,3"
 ]

@@ -143,6 +143,7 @@ def claim(name, owner, lease=90, max_attempts=3):
                     chosen = r; break
                 continue
             if r.get("state") == "queued":
+                if r.get("next_attempt_at", 0) > now: continue
                 chosen = r
                 break
             if r.get("state") == "claimed" and r.get("lease_until", 0) < now:
@@ -187,13 +188,18 @@ def finish(name, rec_id, owner, result=""):
     return False
 
 
-def release(name, rec_id, owner, error="", max_attempts=3):
+def release(name, rec_id, owner, error="", max_attempts=3, park_seconds=0, park_count=None):
     """Return a claimed record to queued (retryable), unless it has spent its attempts."""
     with _Locked(qpath(name)) as fh:
         rows = read_all(name)
         for r in rows:
             if r.get("id") == rec_id and r.get("owner") == owner:
-                if r.get("attempts", 0) >= max_attempts:
+                if park_seconds and park_seconds > 0:
+                    r["state"] = "queued"; r["owner"] = ""; r["lease_until"] = 0
+                    r["next_attempt_at"] = time.time() + park_seconds
+                    if park_count is not None:
+                        r["park_count"] = park_count
+                elif r.get("attempts", 0) >= max_attempts:
                     r["state"] = "failed"
                 else:
                     r["state"] = "queued"

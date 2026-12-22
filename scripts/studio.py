@@ -542,7 +542,7 @@ def cmd_remind(args):
             with open(_log, "rb") as _f:
                 _f.seek(_before)
                 _new = _f.read().decode(errors="replace")
-            _sent = ("bot=TELEGRAM_CONTENT_BOT_TOKEN http=200" in _new or "channel=ntfy http=200" in _new)
+            _sent = ("bot=TELEGRAM_CONTENT_BOT_TOKEN http=200" in _new)
             if not _sent:
                 warning = (warning + " notify not delivered: " + _new.strip().splitlines()[-1][:120] if _new.strip() else warning + " notify produced no log").strip()
     except Exception as _e:

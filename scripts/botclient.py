@@ -49,7 +49,7 @@ def _rewrite_outbox(rows):
     import threading as _th
     tmp = "%s.tmp.%d.%d" % (OUTBOX, os.getpid(), _th.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
-        for r in rows:
+        for _idx, r in enumerate(rows):
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
         f.flush(); os.fsync(f.fileno())
     os.replace(tmp, OUTBOX)
@@ -144,7 +144,10 @@ class BotClient:
         rows = outbox_read()
         now = time.time()
         remaining = []
-        for r in rows:
+        for _idx, r in enumerate(rows):
+            if r.get("state") == "failed":
+                remaining.append(r)
+                continue
             if r.get("next_attempt_at", 0) > now:
                 remaining.append(r)
                 continue
@@ -162,11 +165,12 @@ class BotClient:
                 if r["attempts"] >= 3:
                     r["state"] = "failed"
                     r["last_error"] = "token rejected (gave up after %d attempts): %s" % (r["attempts"], r["last_error"])
+                    remaining.append(r)  # PERSIST failed record; do not delete silently
                 else:
                     # Park it: do not retry until a human fixes the token.
                     r["next_attempt_at"] = time.time() + 3600
                     remaining.append(r)
-                pending_rest = rows[rows.index(r)+1:]
+                pending_rest = rows[_idx+1:]
                 remaining.extend(pending_rest)
                 break
             if code == 429:
@@ -181,7 +185,9 @@ class BotClient:
             if r["attempts"] < max_attempts:
                 r["next_attempt_at"] = time.time() + min(300, 5 * (2 ** r["attempts"]))
                 remaining.append(r)
-            # else: dropped after max_attempts, recorded in last_error
+            else:
+                r["state"] = "failed"
+                remaining.append(r)  # persist exhausted record for inspection, do not drop
         _rewrite_outbox(remaining)
         return {"remaining": len(remaining)}
 

@@ -47,24 +47,7 @@ def read_env_file():
     return out
 
 
-def env(name, create=False):
-    if name in sec_cache and not create:
-        return sec_cache[name]
-    v = os.environ.get(name) or read_env_file().get(name)
-    if not v and create:
-        import secrets
-        v = secrets.token_urlsafe(32)
-        with open(ENV_PATH, "a", encoding="utf-8") as f:
-            f.write(f"\n{name}={v}\n")
-        try:
-            os.chmod(ENV_PATH, 0o600)
-        except OSError:
-            pass
-    if v:
-        sec_cache[name] = v
-    return v
-
-
+# env() comes from state_lib (imported above): single source, incl. credentials.yaml fallback.
 def tg(method, payload=None, timeout=30):
     token = env("TELEGRAM_BOT_TOKEN")
     if not token:

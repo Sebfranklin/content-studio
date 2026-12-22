@@ -7,7 +7,7 @@ Routes (bound to 127.0.0.1:4321):
   POST /cron?slot=leads     -> lead run trigger (X-Cron-Secret)
 
 Content is not handled here. Content runs from @contentworkflow
-(scripts/content_bot.py) and from the agent chat, both driven by scripts/studio.py.
+(content/scripts/content_bot.py) and from the agent chat, both driven by content/scripts/studio.py.
 This file keeps the lead card, the leads: callbacks, the Custom flow's
 "awaiting" routing and the Mon/Wed lead cron - nothing else.
 
@@ -126,6 +126,7 @@ _seen_set = set(_load_seen())
 for _u in list(_seen_set):
     _seen_ids.append(_u)
 _seen_lock = threading.Lock()
+_INFLIGHT = set()
 
 
 def _seen_update(uid):
@@ -192,13 +193,22 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._reply(400, {"ok": False, "error": "bad json"})
         uid = update.get("update_id")
-        if uid is not None and not _seen_update(uid):
-            def _run():
-                try:
-                    handle_update(update)
-                except Exception:
-                    log("telegram handler error " + traceback.format_exc().splitlines()[-1][:200])
-            threading.Thread(target=_run, daemon=True).start()
+        with _seen_lock:
+            if uid is not None and (uid in _seen_set or uid in _INFLIGHT):
+                return self._reply(200, {"ok": True, "duplicate": True})
+            if uid is not None:
+                _INFLIGHT.add(uid)
+        try:
+            handle_update(update)
+        except Exception:
+            with _seen_lock:
+                _INFLIGHT.discard(uid)
+            log("telegram handler error " + traceback.format_exc().splitlines()[-1][:200])
+            return self._reply(500, {"ok": False, "retry": True})
+        with _seen_lock:
+            _INFLIGHT.discard(uid)
+        if uid is not None:
+            _seen_update(uid)
         return self._reply(200, {"ok": True})
 
     def cron(self, u):

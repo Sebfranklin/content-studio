@@ -5,7 +5,7 @@
 //   CRON_SECRET   - shared secret sent as X-Cron-Secret
 
 const SCHEDULE = {
-  "0 6 * * 1,3": "leads",            // 07:00 WAT Mon & Wed
+  "0 7 * * 1,3": "leads",            // 07:00 WAT Mon & Wed
 };
 
 function slotsFor(cron) {
