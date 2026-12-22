@@ -97,8 +97,13 @@ def _is_auth_error(res):
     return ("401" in txt or "Unauthorized" in txt or "unauthorized" in txt)
 
 
-def _alert_auth_once(detail=""):
-    """Tell Franklin in the content chat that bridge auth is rejected. Once per 6h."""
+def _is_parent_inactive(res):
+    txt = json.dumps(res or {}) + str((res or {}).get("error", ""))
+    return "parent_not_active" in txt or "no longer owns an active thread run" in txt
+
+
+def _alert_auth_once(detail="", kind="auth"):
+    """Tell Franklin in the content chat once per 6h. kind: auth | parent."""
     try:
         prev = read_json(AUTH_COOLDOWN_FILE, {}) or {}
         if time.time() - float(prev.get("at", 0)) < 6 * 3600:
@@ -108,9 +113,14 @@ def _alert_auth_once(detail=""):
         pass
     try:
         import botclient
-        botclient.BotClient().send(
-            "⚠ Bridge auth rejected (T3 token rotated?). Telegram messages will queue "
-            "until /data/home/.dsh/t3-bridge.env is refreshed. Latest: " + str(detail)[:160])
+        if kind == "parent":
+            msg = ("⚠ Telegram messages are NOT reaching the agent right now: T3 says the "
+                   "target thread has no active run (parent_not_active). They stay queued "
+                   "and will deliver once that thread is active again. Latest: " + str(detail)[:160])
+        else:
+            msg = ("⚠ Bridge auth rejected (T3 token rotated?). Telegram messages will queue "
+                   "until /data/home/.dsh/t3-bridge.env is refreshed. Latest: " + str(detail)[:160])
+        botclient.BotClient().send(msg)
         botclient.outbox_flush()
     except Exception:
         pass
@@ -196,7 +206,7 @@ def main():
                 res = {"ok": False, "error": str(_e)[:200]}
             ok = (bool(res.get("ok")) or bool(res.get("structuredContent"))) and not res.get("error")
         if not ok:
-            _alert_auth_once(json.dumps(res)[:200])
+            _alert_auth_once(json.dumps(res)[:200], kind="parent" if _is_parent_inactive(res) else "auth")
     if ok:
         qlib.finish("agent", rec["id"], OWNER, result="submitted")
         beat(True, "submitted " + rec["id"])
@@ -207,7 +217,8 @@ def main():
     qlib.release("agent", rec["id"], OWNER, error=json.dumps(res)[:200], max_attempts=3)
     _st = [r.get("state") for r in qlib.read_all("agent") if r.get("id") == rec["id"]]
     if _st and _st[0] == "failed":
-        _alert_auth_once("message %s exhausted retries: %s" % (rec["id"], json.dumps(res)[:160]))
+        _alert_auth_once("message %s exhausted retries: %s" % (rec["id"], json.dumps(res)[:160]),
+                         kind="parent" if _is_parent_inactive(res) else "auth")
     beat(False, "submit failed: " + json.dumps(res)[:120])
     print(json.dumps({"ok": False, "claimed": rec["id"], "error": res}))
     return 1
