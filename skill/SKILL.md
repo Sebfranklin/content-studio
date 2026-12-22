@@ -1,12 +1,12 @@
 ---
 name: content-studio
-description: Use when Franklin wants to create, research, write, check, render, drop or mark posted social content for his personal account or TrixelTech, including when a posting-time reminder arrives. One chat flow, no Telegram button bot.
+description: Use when Franklin wants to create, research, write, check, render, drop or mark posted social content for his personal account or TrixelTech, including when a posting-time reminder arrives. Content work runs in T3 Code; Telegram is notification-only.
 ---
 
 # Content studio
 
 Work in `/data/home/workflow/content`. Use one helper: `python3 scripts/studio.py ...`.
-Chatting is the control panel. There are no buttons, sessions or shared brief files.
+Telegram is notification-only: it sends posting-time reminders and short replies, it does not carry work. Content work happens in T3 Code via `studio.py`. There are no buttons, sessions or shared brief files.
 
 ## Flow
 
@@ -56,7 +56,7 @@ Chatting is the control panel. There are no buttons, sessions or shared brief fi
 
 ## Reminders
 
-Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each reminder already carries 3 suggested angles and saves them in `state/suggestions.json`. When one arrives, Franklin can reply `1`, `2`, `3` or his own idea in the chat; use `studio.py suggest TRACK SLOT` to read the saved angles and continue at step 3 with the chosen idea.
+Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each reminder already carries 3 suggested angles and saves them in `state/suggestions.json`. When one arrives on Telegram, Franklin picks `1`, `2`, `3` or his own idea in T3 Code; use `studio.py suggest TRACK SLOT` to read the saved angles and continue at step 3 with the chosen idea.
 
 ## Hard rules
 

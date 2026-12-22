@@ -23,9 +23,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from state_lib import env, read_json, write_json  # noqa: E402
+from state_lib import env, read_json  # noqa: E402
 import botclient  # noqa: E402
-import queue as qlib  # noqa: E402
 import studio  # noqa: E402
 
 SEEN = os.path.join(ROOT, "state", "seen_updates.jsonl")
@@ -43,12 +42,10 @@ HELP = (
     "/render <run-id>\n"
     "/posted <run-id>\n"
     "/status\n"
-    "/session  - start a new agent session thread\n"
-    "/session current  - show the current session thread\n"
     "/suggest <track> <slot>\n"
     "/prep  - today's digest\n"
     "/help\n"
-    "Or type a plain sentence and the agent picks it up."
+    "Content work runs in T3 Code; Telegram sends notifications only."
 )
 
 
@@ -123,51 +120,14 @@ def run_studio(argv):
         return code, data
 
 
-def current_thread():
-    tf = read_json(os.path.join(ROOT, "state", "agent_thread.json"), {}) or {}
-    return tf.get("threadId", "")
-
-
-def start_session(title=""):
-    """Launch a fresh T3 thread and make it the bridge's current session."""
-    import agent_bridge
-    title = title or ("Content workflow — Telegram session %s" % time.strftime("%Y-%m-%d %H:%M"))
-    res = agent_bridge.t3_call("t3_thread_launch", {
-        "title": title,
-        "message": "New Telegram content session started. Waiting for the next message.",
-    })
-    sc = res.get("structuredContent") or {}
-    tid = sc.get("threadId")
-    if not tid:
-        return {"ok": False, "error": json.dumps(res)[:200]}
-    write_json(os.path.join(ROOT, "state", "agent_thread.json"), {
-        "threadId": tid, "title": title, "link": sc.get("link", ""),
-        "note": "T3 thread the content bridge hands Telegram sentences to",
-        "created_at": time.time(),
-    })
-    return {"ok": True, "threadId": tid, "link": sc.get("link", ""), "title": title}
-
-
 def handle_text(text, update_id=None):
     t = text.strip()
     low = t.lower()
-    if low.startswith("/session"):
-        parts = t.split(None, 2)
-        arg = parts[1].lower() if len(parts) > 1 else ""
-        if arg in ("current", "show", "status"):
-            tid = current_thread()
-            return "current session thread: " + (tid or "none (set state/agent_thread.json)")
-        title = parts[2] if len(parts) > 2 else ""
-        r = start_session(title)
-        if not r.get("ok"):
-            return "could not start a new session: " + str(r.get("error"))[:200]
-        return "new session started: %s\nthread: %s" % (r.get("title"), r.get("threadId"))
     if low.startswith("/help") or low in ("help", "?"):
         return HELP
     if low.startswith("/status"):
         runs = sorted(os.listdir(os.path.join(ROOT, "runs")), reverse=True)[:3] if os.path.isdir(os.path.join(ROOT, "runs")) else []
-        pend = len(qlib.pending("agent"))
-        return "agent: %s\nqueued for agent: %d\nrecent runs: %s" % (agent_state(), pend, ", ".join(runs) or "none")
+        return "Telegram is notification-only; content work runs in T3 Code.\nrecent runs: %s" % (", ".join(runs) or "none")
     if low.startswith("/new"):
         parts = t.split(None, 3)
         if len(parts) < 4:
@@ -259,10 +219,8 @@ def handle_text(text, update_id=None):
     if low.startswith("/prep"):
         code, d = run_studio(["prep"])
         return (d.get("digest") or json.dumps(d)[:400])
-    # Plain sentence: hand it to the agent, do not run anything.
-    idem = ("update:%s" % update_id) if update_id is not None else None
-    rec = qlib.enqueue("agent", {"text": t, "chat_id": env("TELEGRAM_CONTENT_CHAT_ID")}, idem=idem)
-    return "queued for the agent (%s). agent: %s" % (rec["id"], agent_state())
+    # Plain sentence: Telegram is notification-only; content work runs in T3 Code.
+    return "Content work runs in T3 Code now; Telegram is just notifications."
 
 
 def handle_update(update):

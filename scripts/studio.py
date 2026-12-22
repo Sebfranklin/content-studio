@@ -532,9 +532,9 @@ def cmd_remind(args):
     if suggestions:
         lines.append("3 ideas:")
         lines.extend(f"{i}. {s}" for i, s in enumerate(suggestions, 1))
-        lines.append("Reply in chat with 1, 2, 3 or your own idea.")
+        lines.append("Pick 1, 2, 3 or your own idea in T3 Code.")
     else:
-        lines.append("Ideas unavailable right now. Open a chat and tell me the idea.")
+        lines.append("Ideas unavailable right now. Start your own idea in T3 Code.")
     msg = "\n".join(lines)
     if args.dry_run:
         return out({"ok": True, "sent": False, "message": msg, "suggestions": suggestions,
