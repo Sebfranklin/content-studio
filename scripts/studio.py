@@ -286,9 +286,10 @@ def cmd_research(args):
                                 "date": it.get("date", ""), "snippet": it.get("snippet", "")})
     errors = facts.get("errors") or res.get("errors") or []
     mon = facts.get("monid") or {}
-    return out({"ok": bool(res.get("ok")) and not errors, "run_id": args.run_id,
+    ok = bool(res.get("ok")) and not errors
+    return out({"ok": ok, "run_id": args.run_id,
                 "source_count": len(sources), "sources": sources[:6],
-                "monid": mon.get("candidates", [])[:2], "errors": errors}, 0 if res.get("ok") else 1)
+                "monid": mon.get("candidates", [])[:2], "errors": errors}, 0 if ok else 1)
 
 
 def cmd_hooks(args):
@@ -376,6 +377,18 @@ def set_stage(rdir, stage, **extra):
 def cmd_render(args):
     rdir, brief, draft, hooks = load_run(args.run_id)
     preview = bool(getattr(args, "preview", False))
+    # QA freshness is checked BEFORE any external-design copy/meta writes.
+    import qa_gate as _qa
+    try:
+        ok_qa, qa = _qa.ensure_current_qa(rdir)
+    except Exception as _e:
+        return fail("QA stale check failed: " + str(_e)[:160], 2)
+    if not ok_qa:
+        errs = "; ".join(qa.get("failures") or [])
+        if not qa.get("passed") and not qa.get("draft_hash"):
+            return fail("QA has not passed; run studio.py draft again first", 2)
+        return fail("QA is stale or failing for the current draft; run studio.py draft again first"
+                    + ((" (" + errs[:160] + ")") if errs else ""), 2)
     set_stage(rdir, "render_started", preview=preview)
     # External design lane: a hand-written design.html from the chat model is used
     # as-is; render_carousel still enforces its QA and the PNG checks.
@@ -404,9 +417,7 @@ def cmd_render(args):
             set_stage(rdir, "external_design", path=src)
         except Exception as _e:
             return fail("external design meta failed: " + str(_e)[:200], 1)
-    qa = read_json(os.path.join(rdir, "05_qa.json"), {}) or {}
-    if not qa.get("passed"):
-        return fail("QA has not passed; run studio.py draft again first", 2)
+
     fmt = str(draft.get("format", brief.get("format", "single_card"))).lower()
     track = brief.get("track") or "personal"
     files, tweets = [], []

@@ -118,13 +118,20 @@ def cmd_check(a):
                             "reason": "hook" if same_hook else "example", "topic": r.get("topic", "")})
             reasons.append(f"duplicate {'hook' if same_hook else 'example'} from {r.get('date','?')[:10]} ({r.get('status')})")
 
-    topic_words = set(topic_n.split())
+    # Rejected-angle warning: only meaningful overlap, not incidental common words.
+    topic_sig = _significant(topic_n)
     for r in recent:
         if r.get("status") != "rejected":
             continue
         angle = norm(r.get("angle", ""))
-        overlap = topic_words & set(angle.split()) if topic_words else set()
-        if topic_n and (topic_n in angle or len(overlap) >= 2):
+        angle_sig = _significant(angle)
+        shared = topic_sig & angle_sig if topic_sig and angle_sig else set()
+        containment = bool(len(topic_sig) >= 2 and topic_n and
+                           (topic_n in angle or (angle and angle in topic_n)))
+        meaningful = bool(shared) and (
+            containment or len(shared) >= 3 or
+            (len(shared) >= 2 and topic_sig and len(shared) / float(len(topic_sig)) >= 0.5))
+        if meaningful:
             reasons.append(f"rejected angle warning ({r.get('date','?')[:10]}): {r.get('angle','')[:100]}")
 
     # Idea-level duplicate (F2 of the earlier audit): a redraft gets a fresh hook, so the

@@ -156,6 +156,13 @@ def main():
     a = ap.parse_args()
     rid = a.run_id
     rdir = os.path.join(ROOT, "runs", rid)
+    # QA must be current for 04_draft.json before any design is generated/rendered.
+    import qa_gate
+    ok_qa, qa = qa_gate.ensure_current_qa(rdir)
+    if not ok_qa:
+        print(json.dumps({"ok": False, "error": "QA is stale or failing for the current draft; run studio.py draft again first",
+                          "qa": qa}, ensure_ascii=False))
+        return 2
     brief = read_json(os.path.join(rdir, "brief.json")) or {}
     track = brief.get("track", "personal")
     try:

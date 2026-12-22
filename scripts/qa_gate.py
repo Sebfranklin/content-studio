@@ -192,6 +192,87 @@ def _negated_matches(low, pat):
     return out
 
 
+def draft_signature(path_or_obj):
+    """Stable sha256 over the draft JSON (file path or already-loaded object)."""
+    import hashlib
+    if isinstance(path_or_obj, str):
+        obj = json.load(open(path_or_obj, encoding="utf-8"))
+    else:
+        obj = path_or_obj
+    blob = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def write_json(p, d):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+
+
+def ensure_current_qa(rdir):
+    """Verify/refresh runs/<id>/05_qa.json against the current 04_draft.json.
+
+    Refreshes a legacy passed record that has no draft_hash when the current
+    draft evaluates clean; refuses when the current draft fails or when a
+    hashed QA record does not match the current draft (stale).
+    Writes 05_qa.json = {passed, failures, warnings, checks, draft_hash}.
+    Returns (passed_bool, qa_dict).
+    """
+    draft_path = os.path.join(rdir, "04_draft.json")
+    facts_path = os.path.join(rdir, "02_facts.json")
+    qa_path = os.path.join(rdir, "05_qa.json")
+    try:
+        wrapper = json.load(open(draft_path, encoding="utf-8"))
+    except Exception as e:
+        qa = {"passed": False, "failures": ["draft unreadable: " + str(e)[:160]],
+              "warnings": [], "checks": {}, "draft_hash": ""}
+        return False, qa
+    draft = wrapper.get("draft", wrapper) if isinstance(wrapper, dict) else {}
+    facts = {}
+    if os.path.exists(facts_path):
+        try:
+            facts = json.load(open(facts_path, encoding="utf-8"))
+        except Exception:
+            facts = {}
+    track = "personal"
+    brief_path = os.path.join(rdir, "brief.json")
+    if os.path.exists(brief_path):
+        try:
+            track = (json.load(open(brief_path, encoding="utf-8")) or {}).get("track") \
+                or draft.get("track", "personal")
+        except Exception:
+            pass
+    else:
+        track = draft.get("track", "personal")
+    sig = draft_signature(draft_path)
+    existing = {}
+    if os.path.exists(qa_path):
+        try:
+            existing = json.load(open(qa_path, encoding="utf-8")) or {}
+        except Exception:
+            existing = {}
+    has_existing = bool(existing)
+    legacy_pass = has_existing and bool(existing.get("passed")) and not existing.get("draft_hash")
+    hash_match = has_existing and existing.get("draft_hash") == sig
+    stale = has_existing and not legacy_pass and not hash_match
+    res = evaluate(draft, facts, track)
+    failures = list(res["failures"])
+    warnings = list(res["warnings"])
+    passed = bool(res["passed"]) and not stale and (not has_existing or legacy_pass or hash_match)
+    if stale:
+        failures.append("QA is stale for the current 04_draft.json; run studio.py draft again first")
+    elif has_existing and not passed and not res["failures"]:
+        failures.append("QA has not passed; run studio.py draft again first")
+    qa = {"passed": passed, "failures": failures, "warnings": warnings,
+          "checks": res["checks"],
+          "draft_hash": (existing.get("draft_hash") or "") if stale else sig}
+    try:
+        write_json(qa_path, qa)
+    except Exception:
+        pass
+    return passed, qa
+
+
 def evaluate(draft, facts, track):
     failures, warnings, checks = [], [], {}
     all_text = "\n".join(flatten_strings(draft))
@@ -219,8 +300,8 @@ def evaluate(draft, facts, track):
     # Mark it in the draft (source: "scripture") or use a book-chapter-verse pattern
     # so the rewriter never paraphrases scripture.
     scripture = bool(re.search(r"\b(?:Genesis|Exodus|Leviticus|Numbers|Deuteronomy|Joshua|Judges|Ruth|1\s?Samuel|2\s?Samuel|1\s?Kings|2\s?Kings|1\s?Chronicles|2\s?Chronicles|Ezra|Nehemiah|Esther|Job|Psalms?|Proverbs|Ecclesiastes|Song of (?:Solomon|Songs)|Isaiah|Jeremiah|Lamentations|Ezekiel|Daniel|Hosea|Joel|Amos|Obadiah|Jonah|Micah|Nahum|Habakkuk|Zephaniah|Haggai|Zechariah|Malachi|Matthew|Mark|Luke|John|Acts|Romans|1\s?Corinthians|2\s?Corinthians|Galatians|Ephesians|Philippians|Colossians|1\s?Thessalonians|2\s?Thessalonians|1\s?Timothy|2\s?Timothy|Titus|Philemon|Hebrews|James|1\s?Peter|2\s?Peter|1\s?John|2\s?John|3\s?John|Jude|Revelation)\s+\d{1,3}:\d{1,3}\b", all_text, re.I))
-    if (has_stat or has_quote) and not valid_facts and not scripture:
-        warnings.append("ungrounded stat/quote: no verified url+date fact in 02_facts.json")
+    if (has_stat and not valid_facts) or (has_quote and not valid_facts and not scripture):
+        failures.append("ungrounded stat/quote: no verified url+date fact in 02_facts.json")
     checks["scripture"] = scripture
     checks["facts_available"] = len(valid_facts)
     # 4. typography + text hygiene (upgrade 4)
@@ -308,14 +389,22 @@ def main():
     res = evaluate(draft, facts, track)
     run_id = ""
     rdir = os.path.dirname(os.path.abspath(a.draft))
-    if os.path.basename(rdir).startswith("20"):
-        run_id = os.path.basename(rdir)
+    _base = os.path.basename(rdir)
+    _runs_root = os.path.abspath(os.path.join(os.path.dirname(HERE), "runs"))
+    if _base and (re.match(r"^\d{8}-", _base)
+                  or os.path.abspath(os.path.dirname(rdir)) == _runs_root):
+        run_id = _base
     if not res["passed"] and a.auto_rewrite:
         try:
             res = auto_rewrite(a.draft, wrapper, draft, facts, res, track, run_id)
         except Exception as e:
             res["warnings"].append("WARN: auto-rewrite failed: " + str(e)[:150])
-    # save QA record beside draft
+    # save QA record beside draft; include the draft signature so render can
+    # refuse a stale QA record after 04_draft.json changes.
+    try:
+        res["draft_hash"] = draft_signature(a.draft)
+    except Exception:
+        res["draft_hash"] = ""
     try:
         import writer as _w
         _w.write_json(os.path.join(os.path.dirname(a.draft), "05_qa.json"), res)

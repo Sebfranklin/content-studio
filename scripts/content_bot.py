@@ -148,7 +148,7 @@ def start_session(title=""):
     return {"ok": True, "threadId": tid, "link": sc.get("link", ""), "title": title}
 
 
-def handle_text(text):
+def handle_text(text, update_id=None):
     t = text.strip()
     low = t.lower()
     if low.startswith("/session"):
@@ -260,7 +260,8 @@ def handle_text(text):
         code, d = run_studio(["prep"])
         return (d.get("digest") or json.dumps(d)[:400])
     # Plain sentence: hand it to the agent, do not run anything.
-    rec = qlib.enqueue("agent", {"text": t, "chat_id": env("TELEGRAM_CONTENT_CHAT_ID")})
+    idem = ("update:%s" % update_id) if update_id is not None else None
+    rec = qlib.enqueue("agent", {"text": t, "chat_id": env("TELEGRAM_CONTENT_CHAT_ID")}, idem=idem)
     return "queued for the agent (%s). agent: %s" % (rec["id"], agent_state())
 
 
@@ -275,7 +276,7 @@ def handle_update(update):
     if not text:
         return
     bot = botclient.BotClient()
-    reply = handle_text(text)
+    reply = handle_text(text, update.get("update_id"))
     bot.send(reply)
     bot.flush()
 
@@ -316,7 +317,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, {"ok": True, "agent": agent_state()})
         if u.path != "/telegram":
             return self._reply(404, {"ok": False, "error": "not found"})
-        want = env("TELEGRAM_CONTENT_WEBHOOK_SECRET", create=True)
+        want = env("TELEGRAM_CONTENT_WEBHOOK_SECRET", create=False)
+        if not want:
+            return self._reply(503, {"ok": False, "error": "webhook secret not configured"})
         got = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
         if not (want and hmac.compare_digest(got, want)):
             return self._reply(401, {"ok": False, "error": "unauthorized"})
@@ -336,9 +339,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(200, {"ok": True, "duplicate": True})
             if uid is not None:
                 _INFLIGHT.add(uid)
+        # Mark the update processed BEFORE running side effects so a webhook
+        # retry after HTTP 500 cannot re-execute /draft, /render, etc.
+        _seen(uid)
         try:
             handle_update(update)
-            _seen(uid)
         except Exception:
             try:
                 with open(os.path.join(ROOT, "state", "content_bot.log"), "a", encoding="utf-8") as f:
@@ -347,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             with _seen_lock:
                 _INFLIGHT.discard(uid)
-            return self._reply(500, {"ok": False, "retry": True})
+            return self._reply(500, {"ok": False, "retry": False})
         with _seen_lock:
             _INFLIGHT.discard(uid)
         return self._reply(200, {"ok": True})
@@ -385,7 +390,9 @@ def serve():
         if not env(name):
             print(json.dumps({"ok": False, "error": "missing %s" % name}))
             return 1
-    env("TELEGRAM_CONTENT_WEBHOOK_SECRET", create=True)
+    if not env("TELEGRAM_CONTENT_WEBHOOK_SECRET", create=False):
+        print(json.dumps({"ok": False, "error": "missing TELEGRAM_CONTENT_WEBHOOK_SECRET"}))
+        return 1
     host = os.environ.get("CONTENT_WEBHOOK_HOST", "127.0.0.1")
     port = int(os.environ.get("CONTENT_WEBHOOK_PORT", "8791"))
     srv = ThreadingHTTPServer((host, port), Handler)
