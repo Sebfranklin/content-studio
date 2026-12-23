@@ -72,6 +72,7 @@ Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each rem
 - Never call the old Telegram content flow, bot server, worker or button state.
 - Never render without a passed `05_qa.json`; `studio.py render` enforces this.
 - Complete connected sentences everywhere; clipped fragments fail QA.
+- Animated HTML deliverables always include the real GIF file beside them and a visible Download GIF button on the page.
 - Carousel slides need a detailed image prompt (10+ words) and 3:4 design.
 - Keep replies short and plain. One fact per line. No closing offers.
 - Do not touch lead-gen files or the shared `content-bot` service.
