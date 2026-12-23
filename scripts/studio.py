@@ -616,7 +616,7 @@ def main():
 
     p = sub.add_parser("render")
     p.add_argument("run_id")
-    p.add_argument("--ratio", default="1:1", choices=["1:1", "4:5"])
+    p.add_argument("--ratio", default="1:1", choices=["1:1", "4:5", "3:4"])
     p.add_argument("--preview", action="store_true", help="render without logging approved")
     p.add_argument("--external-design", default="", help="path to a hand-written design.html; skips Sail")
     p.set_defaults(fn=cmd_render)

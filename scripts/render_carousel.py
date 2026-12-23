@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """render_carousel.py - pure Chromium exporter + layout QA for bespoke HTML.
 
-Usage: render_carousel.py --run-id ID [--ratio 1:1|4:5] [--force-design]
+Usage: render_carousel.py --run-id ID [--ratio 1:1|4:5|3:4] [--force-design]
 Reads/generates runs/<id>/design.html via design_html.py, screenshots each
 .slide at device-scale-factor=2, QA-checks PNGs, copies finals to renders/.
 Exit 0 ok, 1 design/render/QA failure.
@@ -150,7 +150,7 @@ def build_single_html(styles, slide_html, W, H):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id", required=True)
-    ap.add_argument("--ratio", default="1:1", choices=["1:1", "4:5"])
+    ap.add_argument("--ratio", default="1:1", choices=["1:1", "4:5", "3:4"])
     ap.add_argument("--force-design", action="store_true")
     ap.add_argument("--note", default="")
     a = ap.parse_args()
@@ -175,7 +175,7 @@ def main():
     html_text = open(design_path, encoding="utf-8").read()
     slides = design_html.extract_slides(html_text)
     styles = "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", html_text, re.S | re.I))
-    W, H = (1080, 1350) if a.ratio == "4:5" else (1080, 1080)
+    W, H = (1080, 1350) if a.ratio == "4:5" else (1080, 1440) if a.ratio == "3:4" else (1080, 1080)
     meta = read_json(os.path.join(rdir, "design_meta.json"), {}) or {}
     names = meta.get("slide_names") or []
     hq = html_qa(html_text, slides, track)

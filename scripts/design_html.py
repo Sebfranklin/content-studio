@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """design_html.py - generate bespoke flyer-carousel HTML for one run via Sail.
 
-Usage: design_html.py --run-id ID [--ratio 1:1|4:5] [--note "extra direction"]
+Usage: design_html.py --run-id ID [--ratio 1:1|4:5|3:4] [--note "extra direction"]
 Writes runs/<id>/design.html + design_meta.json; logs usage to usage.json.
 Exit 0 ok, 1 error.
 """
@@ -174,7 +174,7 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
     draft = wrap.get("draft", wrap)
     brief = read_json(os.path.join(rdir, "brief.json")) or {}
     facts = read_json(os.path.join(rdir, "02_facts.json"), {}) or {}
-    W, H = (1080, 1350) if ratio == "4:5" else (1080, 1080)
+    W, H = (1080, 1350) if ratio == "4:5" else (1080, 1440) if ratio == "3:4" else (1080, 1080)
     img_inputs = []
     idir = os.path.join(rdir, "input")
     if os.path.isdir(idir):
@@ -289,7 +289,7 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id", required=True)
-    ap.add_argument("--ratio", default="1:1", choices=["1:1", "4:5"])
+    ap.add_argument("--ratio", default="1:1", choices=["1:1", "4:5", "3:4"])
     ap.add_argument("--note", default="")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--tier", default=None, choices=["asap", "balanced", "flex"])
