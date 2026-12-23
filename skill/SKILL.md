@@ -22,11 +22,14 @@ Telegram is notification-only: it sends posting-time reminders and short replies
    ```
    Formats: `single_card`, `carousel`, `x_post`, `x_thread`, `short_video`.
    Default `single_card`; ask only if the format changes the work.
-4. **Research only when needed.** For news, facts, quotes or a new topic:
+4. **Research first — required for any topic post.** News, facts, quotes, comparisons, "5 things" lists and any new topic all need it:
    ```bash
    python3 scripts/studio.py research RUN_ID
    ```
-   Then show only 2-3 useful findings with their links. If `errors` is present, say research failed; never say sources are verified.
+   `hooks` now auto-runs research when `02_facts.json` is missing, empty or dry-run, and refuses to continue with zero sources. Never write a dry-run facts file by hand. Show only 2-3 useful findings with their links. If `errors` is present, say research failed; never say sources are verified.
+   - Real numbers beat opinions: prefer sources with a stat, a named study or a concrete time/cost change (e.g. "4 hours to 3 minutes"). Search snippets are a lead, open the page before quoting its number.
+   - Check what is already working on the target platform before writing hooks: Monid free search is $0 — `monid run -p tinyfish -e /free/search` for the web, `-p sft -e /free/tiktok/search` (sortBy most-liked, postedWithin last-3-months) and `-p sft -e /free/x/search`. Use what top posts actually promise, not invented keyword tags.
+   - Never invent search keywords in hooks. If a keyword list is shown, it must come from the research step or be marked as a guess.
 5. **Write 3 hooks.**
    ```bash
    python3 scripts/studio.py hooks RUN_ID
@@ -62,10 +65,21 @@ Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each rem
 
 - For every format: `anti-ai-writing` and `ig-human`.
 - Hooks and covers: `viral-hooks`.
-- Carousels: `ig-carousel` (3:4 image-led design, numbered slides, handle on every slide, detailed image prompt for every slide).
+- Carousels: `ig-carousel` (3:4 image-led design, numbered slides, handle on every slide, detailed image prompt for every slide) and `flyer-carousel` for the art-direction/storyboard gate.
 - X only: `x-post-writer`. TikTok/video: `tiktok-post-writer`.
+- Design/HTML slides: `design-taste-frontend` + the `DESIGN_SYSTEM` in `scripts/design_html.py`.
 - Never write clipped fragments or taglines. Every slide, caption and post uses complete connected sentences that explain the thought and flow into the next line.
 - Carousel captions are header only (the hook line, plus 3 hashtags on TikTok). Do not summarise the slides in the caption; the caption's job is to make people open the slides.
+
+## Image prompts, slides and delivery (proven in the Dec 2026 AI-five carousel)
+
+- Write image prompts BEFORE rendering, one per slide, and hand them to Franklin first so he can generate while the slide HTML is built.
+- Every prompt states the ratio (4:5, 1080x1350), one consistent visual world across the deck, photoreal/editorial style, "no text, no logos", and where the empty negative space sits for the headline (e.g. "empty dark space across the left two-thirds").
+- Slide HTML is 1080x1350 per `.slide`, deep ink/amber palette for tech, Bebas Neue headlines, Source Serif for the pull quote, Work Sans body, one giant stat number per point, alternating left/right compositions, `@thefranklinseb` + `NN / 07` on every slide.
+- Put generated images in `runs/<id>/input/x-01.jpg` ... and reference them as full-bleed `.photo` background layers with a `.veil` for text contrast.
+- Render with `studio.py render RUN_ID --ratio 4:5 --external-design runs/<id>/x-carousel.html`; layout QA must pass all slides before delivery.
+- Delivery pack: export high-quality JPEGs named in order (`AI-5-Things-01-Cover.jpg`), zip them as `AI-5-Things-Carousel-TheFranklinSeb.zip`, put them on one here.now page with a single download button and a preview grid, then verify page + zip return 200. Never hand over loose files one by one.
+- Do not claim what an image looks like unless someone viewed it; say "not visually checked" when only programmatic QA ran.
 
 ## Hard rules
 

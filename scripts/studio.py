@@ -294,12 +294,35 @@ def cmd_research(args):
                 "monid": mon.get("candidates", [])[:2], "errors": errors}, 0 if ok else 1)
 
 
+def facts_source_count(facts):
+    """Count real dated sources in 02_facts.json (Exa lists + TinyFish/TikTok/X if present)."""
+    if not isinstance(facts, dict) or facts.get("dry_run"):
+        return 0
+    n = 0
+    exa = facts.get("exa") or {}
+    for kind in ("keywords", "news", "quotes"):
+        for it in exa.get(kind) or []:
+            if isinstance(it, dict) and str(it.get("url", "")).startswith("http"):
+                n += 1
+    for key in ("tiktok", "x", "tinyfish"):
+        for it in facts.get(key) or []:
+            if isinstance(it, dict) and (str(it.get("url", "")).startswith("http") or it.get("text")):
+                n += 1
+    return n
+
+
 def cmd_hooks(args):
     rdir, brief, _, _ = load_run(args.run_id)
     set_stage(rdir, "hooks_started")
     fpath = os.path.join(rdir, "02_facts.json")
-    if not os.path.exists(fpath):
-        write_json(fpath, {"dry_run": True, "exa": {}, "monid": {}})
+    facts = read_json(fpath, {}) or {}
+    if facts_source_count(facts) == 0 and os.environ.get("CONTENT_SKIP_RESEARCH", "") != "1":
+        # Never write a fake dry-run facts file: run research automatically instead.
+        topic = (brief.get("idea") or "")[:500]
+        run_script("research.py", ["--topic", topic, "--run-id", args.run_id], 240)
+        facts = read_json(fpath, {}) or {}
+    if facts_source_count(facts) == 0:
+        return fail("research required: no sources in 02_facts.json; run studio.py research " + args.run_id)
     cmd = ["--mode", "hooks", "--run-id", args.run_id, "--count", str(args.count)]
     if args.note:
         cmd += ["--note", args.note[:300]]
