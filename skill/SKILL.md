@@ -58,9 +58,20 @@ Telegram is notification-only: it sends posting-time reminders and short replies
 
 Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each reminder already carries 3 suggested angles and saves them in `state/suggestions.json`. When one arrives on Telegram, Franklin picks `1`, `2`, `3` or his own idea in T3 Code; use `studio.py suggest TRACK SLOT` to read the saved angles and continue at step 3 with the chosen idea.
 
+## Writing skills to load before writing
+
+- For every format: `anti-ai-writing` and `ig-human`.
+- Hooks and covers: `viral-hooks`.
+- Carousels: `ig-carousel` (3:4 image-led design, numbered slides, handle on every slide, detailed image prompt for every slide).
+- X only: `x-post-writer`. TikTok/video: `tiktok-post-writer`.
+- Never write clipped fragments or taglines. Every slide, caption and post uses complete connected sentences that explain the thought and flow into the next line.
+- Carousel captions are header only (the hook line, plus 3 hashtags on TikTok). Do not summarise the slides in the caption; the caption's job is to make people open the slides.
+
 ## Hard rules
 
 - Never call the old Telegram content flow, bot server, worker or button state.
 - Never render without a passed `05_qa.json`; `studio.py render` enforces this.
+- Complete connected sentences everywhere; clipped fragments fail QA.
+- Carousel slides need a detailed image prompt (10+ words) and 3:4 design.
 - Keep replies short and plain. One fact per line. No closing offers.
 - Do not touch lead-gen files or the shared `content-bot` service.

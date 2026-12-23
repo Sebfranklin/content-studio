@@ -309,11 +309,11 @@ def run_hooks(run_id, exclude=None, note="", count=3):
 
 
 def draft_instructions(fmt, visual):
-    common = "Return valid JSON only. Hook is the chosen opener; expand it faithfully. Do not restate the schema."
+    common = "Return valid JSON only. Hook is the chosen opener; expand it faithfully. Do not restate the schema. Write complete connected sentences that explain the thought and flow into the next line. Never clipped fragments or taglines. No em dashes."
     if fmt in ("x_post", "x-post"):
-        return common + ' Schema: {"format":"x_post","tweets":["one tweet <=280 weighted chars, 0 links, 0 hashtags"]}'
+        return common + ' Schema: {"format":"x_post","tweets":["one complete X post <=280 weighted chars, connected sentences, 0 links, 0 hashtags"]}'
     if fmt in ("x_thread", "x-thread", "thread"):
-        return common + ' Schema: {"format":"x_thread","tweets":["tweet 1","tweet 2","tweet 3","tweet 4"]} — 4 to 6 tweets, each <=280 weighted chars, 0 links, 0 hashtags.'
+        return common + ' Schema: {"format":"x_thread","tweets":["tweet 1","tweet 2","tweet 3","tweet 4"]} — 4 to 6 tweets, each <=280 weighted chars, complete connected sentences, 0 links, 0 hashtags.'
     if fmt in ("short_video", "short-video", "shorts"):
         return common + (' Schema: {"format":"short_video","script":"spoken script 40-65s, kallaway zig-zag",'
                          '"caption":"TikTok caption <=220 chars with tri-layer search keyword","search_keywords":["3-5 phrases"],'
@@ -321,8 +321,8 @@ def draft_instructions(fmt, visual):
                          '"tts_assemblyai":{"text":"same verbatim script, zero tags"},'
                          '"scenes":[{"scene":1,"visual":"image or clip direction","on_screen":"short overlay","duration_s":4}]}')
     if fmt in ("carousel", "carousel_1x1", "1x1"):
-        return common + (' Schema: {"format":"carousel","slides":[{"headline":"short 3-8 words","subline":"optional 7-14 words or empty",'
-                         '"image_prompt":"text-free visual prompt reserving calm negative space" or "","visual_mode":"clean_light|dark_amber|royal_blue|stickman_ref|ai_art_prompt"}]} — 5 to 8 slides. Each slide visually distinct: NO repetitive numbered 01/08 template, vary composition, alternate image/text focus, no cookie-cutter layout.')
+        return common + (' Schema: {"format":"carousel","slides":[{"headline":"short 3-8 words","subline":"one complete sentence under 25 words",'
+                         '"image_prompt":"detailed 3:4 photographic prompt with setting, light, mood and empty top third for text","visual_mode":"clean_light|dark_amber|royal_blue|stickman_ref|ai_art_prompt"}]} — 5 to 8 slides. Each slide visually distinct: NO repetitive numbered 01/08 template, vary composition, alternate image/text focus, no cookie-cutter layout.')
     return common + (' Schema: {"format":"single_card","slides":[{"headline":"quote/verse <=20 words","subline":"optional reflection 7-14 words",'
                      '"image_prompt":"text-free visual prompt reserving calm negative space" or "","visual_mode":"clean_light|dark_amber|royal_blue|stickman_ref|ai_art_prompt"}]} — exactly 1 slide.')
 

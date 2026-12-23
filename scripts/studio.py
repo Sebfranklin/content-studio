@@ -99,13 +99,15 @@ def captions(draft, track, brief=None):
         head = str(slides[0].get("headline", "")).strip()
         sub = str(slides[0].get("subline", "")).strip()
     head = head or str(draft.get("hook", "")).strip()
-    if not sub and len(slides) > 1 and isinstance(slides[1], dict):
+    if fmt in ("carousel", "carousel_1x1"):
+        sub = ""
+    elif not sub and len(slides) > 1 and isinstance(slides[1], dict):
         sub = str(slides[1].get("headline", "")).strip()
     xt = (head + (" - " + sub if sub else ""))[:270]
     # Tags follow the pillar, not just the track: a pure faith post is not a tech post.
     pillar = (brief.get("pillar") or "").lower() if isinstance(brief, dict) else ""
     if track == "personal":
-        tags = "#Faith #AI" if ("tech" in pillar or "ai" in pillar) else "#Faith #ChristianLiving"
+        tags = "#Faith #AI" if ("tech" in pillar or "ai" in pillar.replace("-", "_").split("_")) else "#Faith #ChristianLiving"
     else:
         tags = "#TrixelTech #WebDesign"
     return {"x": xt, "tiktok": (head + " " + sub + " " + tags).strip()[:300]}

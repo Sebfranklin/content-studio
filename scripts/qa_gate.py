@@ -273,6 +273,23 @@ def ensure_current_qa(rdir):
     return passed, qa
 
 
+def _copy_quality(text):
+    t = str(text or "").strip()
+    if not t:
+        return True, ""
+    words = re.findall(r"[A-Za-z0-9']+", t)
+    sents = [x for x in re.split(r"[.!?]+", t) if x.strip()]
+    if not sents:
+        return False, "no complete sentence"
+    lens = [len(re.findall(r"[A-Za-z0-9']+", x)) for x in sents]
+    avg = sum(lens) / float(len(lens))
+    if len(words) < 6:
+        return False, f"clipped fragment ({len(words)} words)"
+    if avg < 6:
+        return False, f"clipped choppy copy ({avg:.1f} words per sentence)"
+    return True, ""
+
+
 def evaluate(draft, facts, track):
     failures, warnings, checks = [], [], {}
     all_text = "\n".join(flatten_strings(draft))
@@ -325,6 +342,22 @@ def evaluate(draft, facts, track):
         if len(t) > 280:
             failures.append(f"tweet {i+1}: {len(t)} chars, over 280")
     # 4b. platform verifier
+    # 4c. copy continuity + detailed image prompts
+    for i, sl in enumerate(slides):
+        if not isinstance(sl, dict):
+            continue
+        for field in ("subline", "body"):
+            ok, why = _copy_quality(sl.get(field))
+            if not ok:
+                failures.append(f"slide {i+1} {field}: {why}")
+        if str(draft.get("format", "")).lower() == "carousel":
+            ip = str(sl.get("image_prompt") or "").strip()
+            if len(ip.split()) < 10:
+                failures.append(f"slide {i+1}: image_prompt missing or too thin (need a detailed visual prompt)")
+    for i, tw in enumerate(tweets):
+        ok, why = _copy_quality(tw)
+        if not ok:
+            failures.append(f"tweet {i+1}: {why}")
     platform_checks(draft, failures, warnings, checks)
     # dedupe preserving order
     seen = set()
