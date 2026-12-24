@@ -266,6 +266,26 @@ def test_studio_render_9x16_handoff():
             keep = [l for l in open(hp).read().splitlines() if f"Ratio handoff test {os.getpid()}" not in l]
             open(hp, "w").write("\n".join(keep) + ("\n" if keep else ""))
 
+def test_short_video_ratio_override_reaches_pack_and_prompts():
+    import subprocess
+    rid = "__test_ratio_" + str(os.getpid()); rdir = os.path.join(ROOT, "runs", rid); os.makedirs(rdir, exist_ok=True)
+    try:
+        draft = {"format": "short_video", "hook": "Hook line", "script": "One short line for the test.",
+                 "visual_mode": "ai_art_prompt", "scenes": [{"visual": "calm room", "duration_s": 2.5}]}
+        brief = {"track": "personal", "format": "short_video", "ratio": "4:5", "visual": "ai_art_prompt"}
+        json.dump({"draft": draft}, open(os.path.join(rdir, "04_draft.json"), "w"))
+        json.dump(brief, open(os.path.join(rdir, "brief.json"), "w"))
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "build_shorts_pack.py"), "--run-id", rid, "--ratio", "9:16"], capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        ops = json.load(open(os.path.join(rdir, "shorts", "videen_ops.json")))
+        meta = next(o for o in ops["ops"] if o["op"] == "patch_meta")
+        assert meta["patch"]["ratio"] == "9:16", meta["patch"]["ratio"]
+        prompts = open(os.path.join(rdir, "shorts", "image_prompts.txt")).read()
+        assert "Scene 01 (9:16" in prompts, prompts
+        assert json.loads(r.stdout)["ratio"] == "9:16"
+    finally:
+        shutil.rmtree(rdir, ignore_errors=True)
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """render_carousel.py - pure Chromium exporter + layout QA for bespoke HTML.
 
-Usage: render_carousel.py --run-id ID [--ratio 1:1|4:5|3:4] [--force-design]
+Usage: render_carousel.py --run-id ID [--ratio {1:1,4:5,3:4,9:16,16:9,5:4}] [--force-design]
 Reads/generates runs/<id>/design.html via design_html.py, screenshots each
 .slide at device-scale-factor=2, QA-checks PNGs, copies finals to renders/.
 Exit 0 ok, 1 design/render/QA failure.

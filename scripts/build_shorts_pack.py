@@ -7,6 +7,7 @@ Clean Videen-ready pack only. No FFmpeg slideshow preview.
 Exit 0 ok/valid, 1 validation or build failure.
 """
 import argparse, html, json, os, re, subprocess, sys
+import design_html
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -269,7 +270,7 @@ def validate_ops(pack):
             errs.append("disallowed op " + str(op.get("op")))
         if op.get("op") == "patch_meta":
             p = op.get("patch", {})
-            if p.get("ratio") not in ("9:16", "4:5", "3:4", "1:1", "16:9", "5:4") or p.get("fps") not in (24, 30) or p.get("res") not in ("720p", "1080p") or p.get("fill") is not True:
+            if p.get("ratio") not in design_html.RATIO_DIMS or p.get("fps") not in (24, 30) or p.get("res") not in ("720p", "1080p") or p.get("fill") is not True:
                 errs.append("patch_meta bounds mismatch")
             if not re.match(r"^#[0-9a-fA-F]{6}$", str(p.get("bg", ""))):
                 errs.append("patch_meta bg invalid")
@@ -351,6 +352,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id", required=True)
     ap.add_argument("--synth-aai", action="store_true")
+    ap.add_argument("--ratio", default="", choices=[""] + list(design_html.RATIO_DIMS.keys()))
     a = ap.parse_args()
     rid = a.run_id
     rdir = os.path.join(ROOT, "runs", rid)
@@ -359,6 +361,8 @@ def main():
         print(json.dumps({"ok": False, "error": "04_draft.json missing"})); return 1
     draft = wrap.get("draft", wrap)
     brief = read_json(os.path.join(rdir, "brief.json")) or read_json(os.path.join(ROOT, "state", "brief.json"), {}) or {}
+    if a.ratio:
+        brief = dict(brief); brief["ratio"] = a.ratio
     track = brief.get("track") or draft.get("track") or "personal"
     scenes = split_scenes(draft, brief)
     pack = make_ops(track, brief, draft, scenes)
@@ -407,7 +411,7 @@ def main():
     else:
         lines.append("# AI art / stickman mode not active; enable one of those visual modes for scene prompts.")
     write_text(img_path, "\n".join(lines) + "\n")
-    result = {"ok": True, "run_id": rid, "track": track, "output": outdir,
+    result = {"ok": True, "run_id": rid, "track": track, "ratio": brief.get("ratio") or draft.get("ratio") or "9:16", "output": outdir,
               "files": sorted(os.listdir(outdir)), "scenes": len(scenes), "validation": "passed"}
     print(json.dumps(result))
     return 0 if result["ok"] else 1

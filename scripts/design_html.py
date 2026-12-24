@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """design_html.py - generate bespoke flyer-carousel HTML for one run via Sail.
 
-Usage: design_html.py --run-id ID [--ratio 1:1|4:5|3:4] [--note "extra direction"]
+Usage: design_html.py --run-id ID [--ratio {1:1,4:5,3:4,9:16,16:9,5:4}] [--note "extra direction"]
 Writes runs/<id>/design.html + design_meta.json; logs usage to usage.json.
 Exit 0 ok, 1 error.
 """

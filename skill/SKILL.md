@@ -74,10 +74,10 @@ Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each rem
 ## Image prompts, slides and delivery (proven in the Dec 2026 AI-five carousel)
 
 - Write image prompts BEFORE rendering, one per slide, and hand them to Franklin first so he can generate while the slide HTML is built.
-- Every prompt states the ratio (4:5, 1080x1350), one consistent visual world across the deck, photoreal/editorial style, "no text, no logos", and where the empty negative space sits for the headline (e.g. "empty dark space across the left two-thirds").
+- Every prompt states the ratio from the brief/draft (for example 4:5 at 1080x1350, 3:4 at 1080x1440, 9:16 at 1080x1920 or 16:9 at 1920x1080), one consistent visual world across the deck, the style from the brief, "no text, no logos", and where the empty negative space sits for the headline.
 - Slide HTML canvas and ratio follow the brief/draft (for example 1080x1350 at 4:5 or 1080x1440 at 3:4), with fresh art direction per subject: choose palette, fonts, composition and whether to use numbers per slide from the topic and brief. Never force ink/amber, Bebas Neue, a stat on every slide or a fixed `NN / 07` counter; carry branding subtly and vary composition across slides.
 - Put generated images in `runs/<id>/input/x-01.jpg` ... and reference them as full-bleed `.photo` background layers with a `.veil` for text contrast.
-- Render with `studio.py render RUN_ID --ratio 4:5 --external-design runs/<id>/x-carousel.html`; layout QA must pass all slides before delivery.
+- Render with `studio.py render RUN_ID --ratio <ratio from brief> --external-design runs/<id>/x-carousel.html`; layout QA must pass all slides before delivery.
 - Delivery pack: export high-quality JPEGs named in order (`AI-5-Things-01-Cover.jpg`), zip them as `AI-5-Things-Carousel-TheFranklinSeb.zip`, put them on one here.now page with a single download button and a preview grid, then verify page + zip return 200. Never hand over loose files one by one.
 - Do not claim what an image looks like unless someone viewed it; say "not visually checked" when only programmatic QA ran.
 
@@ -87,7 +87,7 @@ Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each rem
 - Never render without a passed `05_qa.json`; `studio.py render` enforces this.
 - Complete connected sentences everywhere; clipped fragments fail QA.
 - Animated HTML deliverables always include the real GIF file beside them and a visible Download GIF button on the page.
-- Carousel slides need a detailed image prompt (10+ words) and 3:4 design.
+- Carousel slides need a detailed image prompt (10+ words) and a canvas ratio from the brief/draft; any ratio in design_html.RATIO_DIMS is valid.
 - Keep replies short and plain. One fact per line. No closing offers.
 - Do not touch lead-gen files or the shared `content-bot` service.
 
