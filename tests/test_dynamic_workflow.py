@@ -286,6 +286,36 @@ def test_short_video_ratio_override_reaches_pack_and_prompts():
     finally:
         shutil.rmtree(rdir, ignore_errors=True)
 
+def test_flow_captions_use_dynamic_tags_and_ratio_source():
+    src = open(os.path.join(ROOT, "scripts", "flow.py")).read()
+    assert "#Christiantok" not in src and "#TrixelTech" not in src
+    assert 'ratio = "1:1"' not in src
+    assert 'build_shorts_pack.py", ["--run-id", rid, "--ratio", ratio]' in src
+    assert 'import studio as _studio' in src
+
+def test_intent_range_count_not_capped():
+    import ast, re as _re
+    src = open(os.path.join(ROOT, "scripts", "intent.py")).read()
+    tree = ast.parse(src)
+    fn_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_slides_from_copy")
+    ns = {"re": _re}
+    exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "intent_snippet", "exec"), ns)
+    fn = ns["_slides_from_copy"]
+    copy = " ".join(f"Sentence number {i} has a complete thought here." for i in range(1, 13))
+    slides = fn(copy, "11-12")
+    assert len(slides) == 12, len(slides)
+    slides2 = fn(copy, "auto")
+    assert len(slides2) >= 1 and len(slides2) <= 12
+
+def test_fps_res_are_normalized_before_validation():
+    draft = {"scenes": [{"visual": "v", "duration_s": 2.0}], "script": "hello there"}
+    brief = {"fps": 60, "res": "4k"}
+    sc = build_shorts_pack.split_scenes(draft, brief)
+    pack = build_shorts_pack.make_ops("personal", brief, draft, sc)
+    meta = next(o for o in pack["ops"] if o["op"] == "patch_meta")["patch"]
+    assert meta["fps"] in (24, 30) and meta["res"] in ("720p", "1080p"), meta
+    assert not build_shorts_pack.validate_ops(pack)
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

@@ -125,11 +125,12 @@ def _slides_from_copy(copy, count):
     if not text:
         return [{"headline": "Your idea here", "subline": ""}]
     chunks = [c.strip() for c in re.split(r"\n+|(?<=[.!?])\s+", text) if c.strip()]
-    try:
-        n = int(str(count).replace("+", ""))
-    except Exception:
-        n = min(4, max(1, len(chunks)))
-    n = max(1, min(10, n))
+    nums = re.findall(r"\d+", str(count))
+    if nums:
+        n = max(int(x) for x in nums) if ("-" in str(count) or "to" in str(count)) else int(nums[0])
+    else:
+        n = max(1, len(chunks))
+    n = max(1, n)
     if len(chunks) < n:
         words = text.split()
         chunks = [" ".join(words[i:i + max(1, len(words) // n)]) for i in range(0, len(words), max(1, len(words) // n))]
@@ -320,7 +321,7 @@ def _exec_partial(action, params, text, session, brief, confirmation):
             rid += "-2"; rdir = os.path.join(ROOT, "runs", rid)
         os.makedirs(os.path.join(rdir, "input"), exist_ok=True)
         inc = ", ".join(svc.get("inclusions", [])[:5])
-        new_brief = {"track": "trixel", "format": "carousel", "slide_count": "4", "color_mood": "royal_touch",
+        new_brief = {"track": "trixel", "format": "carousel", "slide_count": "auto", "color_mood": "auto",
                      "visual": "pure_html", "model_tier": session.get("model_tier") or brief.get("model_tier") or "asap",
                      "service_id": sid, "service_name": svc.get("name"), "service_price": price_txt,
                      "idea": f"{svc.get('name')} ({price_txt}): clear scope post covering what is included ({inc[:140]}) and what gets a custom quote.",
@@ -328,8 +329,8 @@ def _exec_partial(action, params, text, session, brief, confirmation):
         write_json(os.path.join(rdir, "brief.json"), new_brief)
         write_json(os.path.join(rdir, "02_facts.json"), {"dry_run": True, "service": new_brief, "exa": {}, "monid": {}})
         write_json(os.path.join(ROOT, "state", "brief.json"), new_brief)
-        session.update({"run_id": rid, "track": "trixel", "format": "carousel", "slide_count": "4",
-                        "color_mood": "royal_touch", "visual": "pure_html", "stage": "push", "awaiting": ""})
+        session.update({"run_id": rid, "track": "trixel", "format": "carousel", "slide_count": "auto",
+                        "color_mood": "auto", "visual": "pure_html", "stage": "push", "awaiting": ""})
         save_session(session)
         _panel(session, f"✓ Picked {svc.get('name')} — {price_txt} · fresh run {rid}", _next_kb())
         # hooks then draft hook 1 (asap selection respected)

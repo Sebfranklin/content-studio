@@ -353,24 +353,10 @@ def _weighted_chars(text):
     return n
 
 
-def _caption_card(draft, track):
-    fmt = str(draft.get("format", "")).lower()
-    if fmt == "short_video":
-        cap = str(draft.get("caption", "")).strip()
-        xs = str(draft.get("hook", "")).strip()
-        return f"X caption:\n{xs[:260]}\n\nTikTok caption:\n{cap[:280]}"
-    slides = draft.get("slides") or []
-    head = ""
-    sub = ""
-    if slides and isinstance(slides[0], dict):
-        head = str(slides[0].get("headline", "")).strip()
-        sub = str(slides[0].get("subline", "")).strip()
-    head = head or str(draft.get("hook", "")).strip()
-    if not sub and isinstance(slides, list) and len(slides) > 1 and isinstance(slides[1], dict):
-        sub = str(slides[1].get("headline", "")).strip()
-    xt = (head + (" — " + sub if sub else ""))[:270]
-    tiktok = (head + " " + sub + " " + ("#Christiantok #AI" if track == "personal" else "#TrixelTech #WebDesign")).strip()[:300]
-    return f"X caption:\n{xt}\n\nTikTok caption:\n{tiktok}"
+def _caption_card(draft, track, brief=None):
+    import studio as _studio
+    caps = _studio.captions(draft, track, brief or {})
+    return f"X caption:\n{caps.get('x', '')}\n\nTikTok caption:\n{caps.get('tiktok', '')}"
 
 
 def _history_for_draft(session, brief, draft, status, reason):
@@ -403,14 +389,14 @@ def _render_and_send(session, brief, log_approved=True, note=""):
     _live(session, f"Rendering {rid} · {fmt}")
 
     if fmt in ("carousel", "single_card", "carousel_1x1"):
-        ratio = "1:1"
+        ratio = brief.get("ratio") or draft.get("ratio") or "1:1"
         rc, res = run_script("render_carousel.py", ["--run-id", rid, "--ratio", ratio], 900)
         pngs = [o["png"] for o in (res.get("outputs") or []) if os.path.isfile(o.get("png", ""))]
         if not res.get("ok") or not pngs:
             _live(session, "Render failed: " + str(res.get("failures") or res.get("error") or "")[:300])
             return False
         _send_photos(pngs)
-        send_msg(_caption_card(draft, track)[:1200])
+        send_msg(_caption_card(draft, track, brief)[:1200])
         card_txt = ((note + "\n") if note else "") + f"Rendered {len(pngs)} PNG(s) · {rid}\nPick an action:"
         mid = send_msg(card_txt, _final_kb(False))
         if mid:
@@ -421,7 +407,8 @@ def _render_and_send(session, brief, log_approved=True, note=""):
         return True
 
     if fmt == "short_video":
-        rc, res = run_script("build_shorts_pack.py", ["--run-id", rid], 300)
+        ratio = brief.get("ratio") or draft.get("ratio") or "9:16"
+        rc, res = run_script("build_shorts_pack.py", ["--run-id", rid, "--ratio", ratio], 300)
         if not res.get("ok"):
             _live(session, "Shorts pack failed: " + str(res.get("validation_errors") or res.get("error") or "")[:300])
             return False
@@ -429,7 +416,7 @@ def _render_and_send(session, brief, log_approved=True, note=""):
         docs = [os.path.join(outdir, f) for f in ("videen_ops.json", "tts_gemini.txt", "tts_assemblyai.txt", "image_prompts.txt")
                 if os.path.isfile(os.path.join(outdir, f))]
         _send_docs(docs)
-        send_msg(_caption_card(draft, track)[:1200])
+        send_msg(_caption_card(draft, track, brief)[:1200])
         card_txt = ((note + "\n") if note else "") + f"Shorts pack ready · {rid}\nFiles: " + ", ".join(os.path.basename(x) for x in docs)
         mid = send_msg(card_txt, _final_kb(False))
         if mid:

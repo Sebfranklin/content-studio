@@ -186,7 +186,9 @@ def make_ops(track, brief, draft, scenes):
     ratio = brief.get("ratio") or draft.get("ratio") or "9:16"
     try: fps = int(brief.get("fps") or draft.get("fps") or 30)
     except Exception: fps = 30
+    if fps not in (24, 30): fps = 24 if fps < 27 else 30
     res = brief.get("res") or draft.get("res") or "1080p"
+    if res not in ("720p", "1080p"): res = "1080p"
     ops = [{"op": "patch_meta", "patch": {"title": (draft.get("hook") or draft.get("format") or "Short")[:80],
                                           "ratio": ratio, "fps": fps, "res": res, "bg": bg, "fill": True}},
            {"op": "upsert_custom_fx", "id": fx_id, "def": {"params": fx_params, "code": fx_code(track)}}]
