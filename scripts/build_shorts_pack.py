@@ -183,17 +183,24 @@ def make_ops(track, brief, draft, scenes):
     ops = [{"op": "patch_meta", "patch": {"title": (draft.get("hook") or draft.get("format") or "Short")[:80],
                                           "ratio": ratio, "fps": fps, "res": res, "bg": bg, "fill": True}},
            {"op": "upsert_custom_fx", "id": fx_id, "def": {"params": fx_params, "code": fx_code(track)}}]
-    trans_seq = brief.get("transitions") or draft.get("transitions") or ["slideLeft", "zoom", "wipeUp", "flash", "fade", "cut"]
+    if "transitions" in brief: trans_seq = brief.get("transitions")
+    elif "transitions" in draft: trans_seq = draft.get("transitions")
+    else: trans_seq = ["slideLeft", "zoom", "wipeUp", "flash", "fade", "cut"]
     if isinstance(trans_seq, str):
         trans_seq = [t for t in re.split(r"[,\s]+", trans_seq.strip()) if t]
     if not isinstance(trans_seq, (list, tuple)):
         trans_seq = ["cut"]
-    trans_seq = [t for t in trans_seq if t in TRANSITIONS] or ["cut"]
-    anim_seq = brief.get("anims") or draft.get("anims") or [
+    trans_seq = [str(t) for t in trans_seq if isinstance(t, str) and t in TRANSITIONS] or ["cut"]
+    if "anims" in brief: anim_seq = brief.get("anims")
+    elif "anims" in draft: anim_seq = draft.get("anims")
+    else: anim_seq = [
         {"from": {"scale": 0.94, "x": -34, "y": 14, "rot": -1.5, "opacity": 0.72}, "to": {"scale": 1.08, "x": 10, "y": -8, "rot": 0.4, "opacity": 1}},
         {"from": {"scale": 1.06, "x": 28, "y": -12, "rot": 1.2, "opacity": 0.8}, "to": {"scale": 1.14, "x": -8, "y": 6, "rot": -0.3, "opacity": 1}},
         {"from": {"scale": 0.9, "x": 0, "y": 36, "rot": 0, "opacity": 0.65}, "to": {"scale": 1.1, "x": 0, "y": -10, "rot": 0.2, "opacity": 1}},
     ]
+    if not isinstance(anim_seq, (list, tuple)) or not anim_seq:
+        anim_seq = [{"from": {"scale": 0.94, "x": -34, "y": 14, "rot": -1.5, "opacity": 0.72}, "to": {"scale": 1.08, "x": 10, "y": -8, "rot": 0.4, "opacity": 1}}]
+    anim_seq = [a for a in anim_seq if isinstance(a, dict) and isinstance(a.get("from"), dict) and isinstance(a.get("to"), dict)] or [{"from": {"scale": 0.94, "x": -34, "y": 14, "rot": -1.5, "opacity": 0.72}, "to": {"scale": 1.08, "x": 10, "y": -8, "rot": 0.4, "opacity": 1}}]
     t = 0.0
     for i, s in enumerate(scenes, 1):
         anim = anim_seq[(i - 1) % len(anim_seq)]
@@ -234,7 +241,10 @@ def make_ops(track, brief, draft, scenes):
     except Exception: cap_style["y"] = 0.78
     ops.append({"op": "set_captions", "style": cap_style, "items": cap_items})
     # Overlays are opt-in from the response/draft only; default is captions only.
-    overlay_items = brief.get("overlays") or draft.get("overlays") or []
+    if "overlays" in brief: overlay_items = brief.get("overlays")
+    elif "overlays" in draft: overlay_items = draft.get("overlays")
+    else: overlay_items = []
+    if not isinstance(overlay_items, list): overlay_items = []
     ops.append({"op": "set_overlays", "items": overlay_items})
     return {"summary": f"Shorts-only {ratio} pack for {track}; scene_01..scene_{len(scenes):02d} ids are placeholder assets for Videen import.", "ops": ops}
 

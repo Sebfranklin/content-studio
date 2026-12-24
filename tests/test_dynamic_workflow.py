@@ -159,6 +159,31 @@ def test_transitions_string_is_parsed_not_chars():
     transitions = [o["track"]["transition"]["type"] for o in pack["ops"] if o["op"] == "add_track"]
     assert transitions == ["fade", "zoom"], transitions
 
+def test_writer_ratio_not_fixed_in_schema():
+    ci = writer.draft_instructions("carousel", "auto")
+    assert "3:4 for stills" not in ci and "9:16 for video" not in ci
+    assert "ratio requested in the brief" in ci
+
+def test_explicit_empty_overlays_and_bad_transition_items():
+    draft = {"scenes": [{"visual": "v", "duration_s": 2.0}], "script": "hello there",
+             "overlays": [{"kind": "pill", "y": 0.11}], "transitions": [{"bad": 1}, "fade"]}
+    brief = {"overlays": []}
+    sc = build_shorts_pack.split_scenes(draft, brief)
+    pack = build_shorts_pack.make_ops("personal", brief, draft, sc)
+    ops = {o["op"]: o for o in pack["ops"]}
+    assert ops["set_overlays"]["items"] == []
+    trs = [o["track"]["transition"]["type"] for o in pack["ops"] if o["op"] == "add_track"]
+    assert trs == ["fade"], trs
+
+def test_long_caption_keeps_hashtags():
+    body = "word " * 100
+    d = {"format": "short_video", "hook": "Hook", "caption": body.strip(), "hashtags": ["#Alpha", "#Beta"]}
+    cap = studio.captions(d, "personal", {})
+    assert len(cap["tiktok"]) <= 280 and cap["tiktok"].endswith("#Alpha #Beta")
+    d2 = {"format": "carousel", "slides": [{"headline": "H" * 300, "subline": ""}], "hashtags": ["#Alpha", "#Beta"]}
+    cap2 = studio.captions(d2, "personal", {})
+    assert len(cap2["tiktok"]) <= 300 and cap2["tiktok"].endswith("#Alpha #Beta")
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

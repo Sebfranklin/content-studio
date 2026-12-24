@@ -323,7 +323,7 @@ def draft_instructions(fmt, visual):
                          '"scenes":[{"scene":1,"visual":"image or clip direction","on_screen":"optional overlay only if requested","duration_s":3.0}]} — as many scenes as the script needs; duration_s must be a number in seconds (never a text instruction); every scene must carry a visual and timing direction.')
     if fmt in ("carousel", "carousel_1x1", "1x1"):
         return common + (' Schema: {"format":"carousel","hashtags":["3-5 accurate topic hashtags"],"slides":[{"headline":"short 3-8 words","subline":"one complete sentence under 25 words",'
-                         '"image_prompt":"detailed visual prompt for the subject: state the ratio (3:4 for stills, 9:16 for video), setting, light direction, mood, composition, and the ANIMATION ANCHORS (where moving objects sit and which way they move) plus calm caption space",'
+                         '"image_prompt":"detailed visual prompt for the subject: state the ratio requested in the brief (or the natural ratio for this format if no ratio is given), setting, light direction, mood, composition, and the ANIMATION ANCHORS (where moving objects sit and which way they move) plus calm caption space",'
                          '"visual_mode":"auto or the requested visual from the brief; no fixed palette"}]} — choose the number of slides dynamically from the topic and story; the brief may set an exact count or range, never assume a fixed template number. Each slide visually distinct: NO repetitive numbered 01/08 template, vary composition, alternate image/text focus, no cookie-cutter layout.')
     return common + (' Schema: {"format":"single_card","slides":[{"headline":"quote/verse <=20 words","subline":"optional reflection 7-14 words",'
                      '"image_prompt":"text-free visual prompt reserving calm negative space; state ratio, light and composition" or "","visual_mode":"auto or the requested visual from the brief; no fixed palette"}]} — exactly 1 slide.')
@@ -359,6 +359,8 @@ def run_draft(run_id, hook_index, tier="asap"):
         "facts": fact_items,
         "schema_note": draft_instructions(fmt, visual),
         "hashtags_from_brief": brief.get("hashtags") or "",
+        "ratio_from_brief": brief.get("ratio") or "",
+        "style_from_brief": brief.get("custom_style") or "",
     }
     if brief.get("repo_seed"):
         tail["repo_seed"] = brief["repo_seed"]

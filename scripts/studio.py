@@ -103,15 +103,25 @@ def _dynamic_tags(draft, brief=None):
     return " ".join((t if t.startswith("#") else "#" + t) for t in raw_tags if str(t).strip())
 
 
+def _with_tags(body, tags, limit):
+    body = str(body or "").strip()
+    if not tags:
+        return body[:limit]
+    room = max(0, limit - len(tags) - 1)
+    return (body[:room].rstrip() + " " + tags).strip()[:limit]
+
+
 def captions(draft, track, brief=None):
     fmt = str(draft.get("format", "")).lower()
     tags = _dynamic_tags(draft, brief)
     if fmt == "short_video":
         cap = str(draft.get("caption", "")).strip()
         if tags and tags not in cap:
-            cap = (cap + " " + tags).strip()
+            cap = _with_tags(cap, tags, 280)
+        else:
+            cap = cap[:280]
         return {"x": str(draft.get("hook", "")).strip()[:260],
-                "tiktok": cap[:280]}
+                "tiktok": cap}
     slides = draft.get("slides") or []
     head = sub = ""
     if slides and isinstance(slides[0], dict):
@@ -123,7 +133,7 @@ def captions(draft, track, brief=None):
     elif not sub and len(slides) > 1 and isinstance(slides[1], dict):
         sub = str(slides[1].get("headline", "")).strip()
     xt = (head + (" - " + sub if sub else ""))[:270]
-    return {"x": xt, "tiktok": (head + " " + sub + (" " + tags if tags else "")).strip()[:300]}
+    return {"x": xt, "tiktok": _with_tags((head + " " + sub).strip(), tags, 300)}
 
 
 def log_once(rid, brief, draft, hooks, status):
