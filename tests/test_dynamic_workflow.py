@@ -184,6 +184,45 @@ def test_long_caption_keeps_hashtags():
     cap2 = studio.captions(d2, "personal", {})
     assert len(cap2["tiktok"]) <= 300 and cap2["tiktok"].endswith("#Alpha #Beta")
 
+def test_long_scene_duration_not_clamped_and_cap_opt_in():
+    d = {"scenes": [{"visual": "v", "duration_s": 30.0}], "script": "hello"}
+    sc = build_shorts_pack.split_scenes(d, {})
+    assert abs(sc[0]["duration"] - 30.0) < 1e-6
+    sc2 = build_shorts_pack.split_scenes(d, {"max_scene_sec": 10})
+    assert abs(sc2[0]["duration"] - 10.0) < 1e-6
+
+def test_x_thread_explicit_count_and_auto_tweets():
+    captured = {}
+    def fake_call(system, user, **kw):
+        captured["tail"] = json.loads(user)
+        return ("<!doctype html><html><body><div class=\"slide\" id=\"s1\"></div></body></html>", {"model": "t", "tier": "asap"})
+    orig = design_html.writer.call_sail; design_html.writer.call_sail = fake_call
+    rid = "__test_x_" + str(os.getpid()); rdir = os.path.join(design_html.ROOT, "runs", rid); os.makedirs(rdir, exist_ok=True)
+    try:
+        json.dump({"track": "personal", "format": "x_thread", "slide_count": "auto", "color_mood": "auto", "visual": "pure_html", "idea": "t"}, open(os.path.join(rdir, "brief.json"), "w"))
+        json.dump({"draft": {"tweets": ["a", "b", "c"]}}, open(os.path.join(rdir, "04_draft.json"), "w"))
+        design_html.generate_design(rid, "4:5", "", True)
+        assert captured["tail"]["slide_count"] == 3, captured["tail"]["slide_count"]
+    finally:
+        design_html.writer.call_sail = orig; shutil.rmtree(rdir, ignore_errors=True)
+
+def test_image_prompt_uses_draft_caption_y():
+    draft = {"scenes": [{"visual": "v", "duration_s": 2.0}], "script": "hello world", "caption_style": {"y": 0.6}, "visual": "ai_art_prompt"}
+    brief = {"visual": "ai_art_prompt"}
+    import tempfile, pathlib
+    # test band calculation indirectly by reading generated prompts via make_ops? Function is inside main; skip heavy, just verify cap y chosen logic via split? Use a tiny run of build_shorts_pack main with temp run.
+    rid = "__test_band_" + str(os.getpid())
+    rdir = os.path.join(ROOT, "runs", rid); os.makedirs(rdir, exist_ok=True)
+    try:
+        json.dump({"run_id": rid, "draft": draft}, open(os.path.join(rdir, "04_draft.json"), "w"))
+        json.dump(brief, open(os.path.join(rdir, "brief.json"), "w"))
+        import subprocess
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "build_shorts_pack.py"), "--run-id", rid], check=True, capture_output=True)
+        txt = open(os.path.join(rdir, "shorts", "image_prompts.txt")).read()
+        assert "0.50-0.72" in txt, txt
+    finally:
+        shutil.rmtree(rdir, ignore_errors=True)
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

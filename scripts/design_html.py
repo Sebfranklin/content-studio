@@ -216,7 +216,11 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
     elif str(slide_count_setting) != "auto" and re.match(r"^\d+\s*[-–to]+\s*\d+$", str(slide_count_setting)):
         n = str(slide_count_setting)
     elif fmt in ("x_post", "x_thread"):
-        n = 1 if str(slide_count_setting) == "auto" else 1
+        if str(slide_count_setting).strip() == "auto":
+            tweets = draft.get("tweets") if isinstance(draft.get("tweets"), list) else []
+            n = len(tweets) or 1
+        else:
+            n = str(slide_count_setting).strip()
     elif fmt == "short_video":
         n = draft_scenes if draft_scenes else "auto (scenes decided by the draft/response)"
     elif draft_slides:

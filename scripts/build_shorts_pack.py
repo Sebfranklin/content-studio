@@ -52,9 +52,11 @@ def fx_code(track):
 def split_scenes(draft, brief):
     scenes = draft.get("scenes")
     out = []
-    max_scene = 12.0
-    try: max_scene = max(1.0, float((brief or {}).get("max_scene_sec") or (draft or {}).get("max_scene_sec") or 12.0))
-    except Exception: max_scene = 12.0
+    max_scene = None
+    for src in (brief, draft):
+        if isinstance(src, dict) and src.get("max_scene_sec") not in (None, ""):
+            try: max_scene = max(1.0, float(src.get("max_scene_sec"))); break
+            except Exception: pass
     if isinstance(scenes, list) and scenes:
         for i, s in enumerate(scenes, 1):
             if isinstance(s, dict):
@@ -70,14 +72,18 @@ def split_scenes(draft, brief):
         parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", script) if p.strip()] or ["Short video"]
         for i, p in enumerate(parts, 1):
             words = p.split()
-            dur = max(0.8, min(max_scene, len(words) / 2.6))
+            est = len(words) / 2.6
+            dur = max(0.8, min(max_scene, est)) if max_scene else max(0.8, est)
             out.append({"n": i, "visual": p[:120], "on_screen": " ".join(words[:5]), "duration": round(dur, 2)})
-    # durations are dynamic: honor supplied timing, estimate only missing ones; no hard scene cap
+    # durations are dynamic: honor supplied timing, estimate only missing ones; cap only if explicitly requested
     for s in out:
         if s.get("duration") is None:
             words = len((s.get("on_screen") or s.get("visual") or "").split()) or 6
-            s["duration"] = round(max(0.8, min(max_scene, words / 2.6)), 2)
-        s["duration"] = round(max(0.4, min(max_scene, float(s["duration"]))), 2)
+            est = words / 2.6
+            s["duration"] = round(max(0.8, min(max_scene, est)) if max_scene else max(0.8, est), 2)
+        dur = max(0.4, float(s["duration"]))
+        if max_scene: dur = min(max_scene, dur)
+        s["duration"] = round(dur, 2)
     return out
 
 
@@ -386,7 +392,16 @@ def main():
             desc = s.get("visual") or s.get("on_screen") or "symbolic scene"
             ratio_txt = brief.get("ratio") or draft.get("ratio") or "9:16"
             top_band = brief.get("top_safe_band") or draft.get("top_safe_band") or "0.08-0.18"
-            cap_y = (brief.get("caption_style") or {}).get("y", 0.78) if isinstance(brief.get("caption_style"), dict) else brief.get("caption_y", 0.78)
+            cap_y = 0.78
+            for src in (brief, draft):
+                if not isinstance(src, dict): continue
+                cs = src.get("caption_style")
+                if isinstance(cs, dict) and cs.get("y") is not None:
+                    try: cap_y = float(cs.get("y")); break
+                    except Exception: pass
+                if src.get("caption_y") is not None:
+                    try: cap_y = float(src.get("caption_y")); break
+                    except Exception: pass
             bot_band = brief.get("bottom_safe_band") or draft.get("bottom_safe_band") or f"{max(0.5, float(cap_y)-0.12):.2f}-{min(1.0, float(cap_y)+0.12):.2f}"
             lines.append(f"Scene {s['n']:02d} ({ratio_txt}, text-free, no captions): {desc}. Reserve calm empty bands at y {top_band} top and y {bot_band} bottom for overlays/captions; keep subject in middle; soft light matching the brief's style, cohesive palette.")
     else:

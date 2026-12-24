@@ -646,7 +646,7 @@ def main():
     p.add_argument("--image", default="", help='opt-in image brief, e.g. --image "warm photo of a phone on a table, morning light". Generates ONE image at render via Antigravity.')
     p.add_argument("--image-model", default="", help="Antigravity image model slug (overrides config/models.yaml)")
     p.add_argument("--style", default="", help="free-form art direction/style/colour/font direction from the user")
-    p.add_argument("--ratio", default="", choices=["", "1:1", "4:5", "3:4"], help="output ratio; empty = use brief ratio or 1:1")
+    p.add_argument("--ratio", default="", choices=["", "1:1", "4:5", "3:4", "9:16", "16:9", "5:4"], help="output ratio; empty = use brief ratio or 1:1")
     p.add_argument("--hashtags", default="", help="hashtags for TikTok/carousel captions, e.g. '#ai #faith'")
     p.set_defaults(fn=cmd_new)
 
@@ -671,7 +671,7 @@ def main():
 
     p = sub.add_parser("render")
     p.add_argument("run_id")
-    p.add_argument("--ratio", default="", choices=["", "1:1", "4:5", "3:4"], help="empty = use brief ratio or 1:1")
+    p.add_argument("--ratio", default="", choices=["", "1:1", "4:5", "3:4", "9:16", "16:9", "5:4"], help="empty = use brief ratio or 1:1")
     p.add_argument("--preview", action="store_true", help="render without logging approved")
     p.add_argument("--external-design", default="", help="path to a hand-written design.html; skips Sail")
     p.set_defaults(fn=cmd_render)
