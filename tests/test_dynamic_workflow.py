@@ -223,6 +223,49 @@ def test_image_prompt_uses_draft_caption_y():
     finally:
         shutil.rmtree(rdir, ignore_errors=True)
 
+def test_studio_render_9x16_handoff():
+    import subprocess, struct
+    if not shutil.which("chromium"):
+        print("SKIP no chromium"); return
+    out = subprocess.check_output([sys.executable, os.path.join(ROOT, "scripts", "studio.py"), "new",
+                                   "--track", "personal", "--slot", "2",
+                                   "--idea", f"Ratio handoff test {os.getpid()} about steady hands",
+                                   "--format", "carousel", "--count", "1", "--ratio", "9:16",
+                                   "--style", "fresh teal and cream"], text=True)
+    rid = json.loads(out)["run_id"]; rdir = os.path.join(ROOT, "runs", rid)
+    try:
+        draft = {"format": "carousel", "track": "personal", "hook": "You can start again today with one small step.",
+                 "hook_index": 1, "visual_mode": "auto",
+                 "slides": [{"headline": "Start small today", "subline": "One small step is enough to begin again with a calm heart.",
+                             "image_prompt": "3:4 editorial scene with soft light and calm negative space at the top, no text, no logos",
+                             "visual_mode": "auto"}]}
+        json.dump({"dry_run": False, "exa": {"keywords": [], "news": [], "quotes": []}, "monid": {}}, open(os.path.join(rdir, "02_facts.json"), "w"))
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "studio.py"), "draft", rid, "--hook", "1",
+                        "--external-draft", json.dumps(draft)], check=True, capture_output=True, text=True)
+        html = ('<!doctype html><html><head><style>*{box-sizing:border-box;margin:0;padding:0}body{margin:0;background:#111}</style></head><body>'
+                '<div class="slide" id="s1" data-name="slide-1" style="width:1080px;height:1920px;position:relative;overflow:hidden;background:#e8f0ec;color:#123c3a;font-family:Arial">'
+                '<div style="position:absolute;left:70px;top:90px;font-size:64px;font-weight:700">Start small today</div>'
+                '<div style="position:absolute;left:70px;top:240px;font-size:32px">One small step is enough to begin again with a calm heart.</div>'
+                '<div style="position:absolute;left:70px;right:70px;top:600px;height:700px;background:#123c3a;color:#e8f0ec;padding:40px;font-size:34px">A large calm block fills the middle and lower slide so the layout stays balanced and readable on a tall phone screen.</div>'
+                '<div style="position:absolute;left:70px;bottom:70px;font-size:28px">@thefranklinseb</div></div></body></html>')
+        ep = os.path.join(rdir, "ext.html"); open(ep, "w").write(html)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "studio.py"), "render", rid, "--preview",
+                            "--ratio", "9:16", "--external-design", ep], capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout[-500:] + r.stderr[-500:]
+        res = json.loads(r.stdout)
+        png = res["files"][0]
+        with open(png, "rb") as f:
+            head = f.read(24)
+        w, h = struct.unpack(">II", head[16:24])
+        assert (w, h) == (2160, 3840), (w, h)
+    finally:
+        shutil.rmtree(rdir, ignore_errors=True)
+        # remove any history row written for this test
+        hp = os.path.join(ROOT, "state", "personal", "history.jsonl")
+        if os.path.exists(hp):
+            keep = [l for l in open(hp).read().splitlines() if f"Ratio handoff test {os.getpid()}" not in l]
+            open(hp, "w").write("\n".join(keep) + ("\n" if keep else ""))
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

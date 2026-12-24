@@ -14,6 +14,15 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import writer
 
+RATIO_DIMS = {
+    "1:1": (1080, 1080),
+    "4:5": (1080, 1350),
+    "3:4": (1080, 1440),
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+    "5:4": (1350, 1080),
+}
+
 DESIGN_SYSTEM = """You are a senior editorial art director who hand-builds bespoke social carousel HTML/CSS for Franklin. Your benchmark is the XAMEN and SCREEN TIME decks: each post feels designed for its own subject, with confident typography, real composition, inline SVG illustration, stickers/pills, offset ink shadows, halftone dots, selective color highlights and clean breathing room. NEVER output generic templates.
 
 Return ONE complete self-contained HTML document. Output ONLY HTML (no markdown fences, no explanation). Use local fonts already installed; choose the typography that fits this subject, mood and optional custom_style — do not default to one house font. Do not load remote fonts or remote images.
@@ -169,7 +178,7 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
     draft = wrap.get("draft", wrap)
     brief = read_json(os.path.join(rdir, "brief.json")) or {}
     facts = read_json(os.path.join(rdir, "02_facts.json"), {}) or {}
-    W, H = (1080, 1350) if ratio == "4:5" else (1080, 1440) if ratio == "3:4" else (1080, 1080)
+    W, H = RATIO_DIMS.get(ratio, (1080, 1080))
     img_inputs = []
     idir = os.path.join(rdir, "input")
     if os.path.isdir(idir):
@@ -306,7 +315,7 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id", required=True)
-    ap.add_argument("--ratio", default="1:1", choices=["1:1", "4:5", "3:4"])
+    ap.add_argument("--ratio", default="1:1", choices=list(RATIO_DIMS.keys()))
     ap.add_argument("--note", default="")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--tier", default=None, choices=["asap", "balanced", "flex"])
