@@ -316,6 +316,24 @@ def test_fps_res_are_normalized_before_validation():
     assert meta["fps"] in (24, 30) and meta["res"] in ("720p", "1080p"), meta
     assert not build_shorts_pack.validate_ops(pack)
 
+def test_default_short_video_ratio_is_9x16():
+    assert studio.resolve_render_ratio("", {}, {"format": "short_video"}) == "9:16"
+    assert studio.resolve_render_ratio("", {"ratio": "4:5"}, {"format": "short_video"}) == "4:5"
+    assert studio.resolve_render_ratio("", {}, {"format": "short_video", "ratio": "16:9"}) == "16:9"
+    assert studio.resolve_render_ratio("", {}, {"format": "carousel"}) == "1:1"
+    assert studio.resolve_render_ratio("3:4", {"ratio": "4:5"}, {"format": "carousel"}) == "3:4"
+
+def test_caption_word_and_duration_caps_are_not_hardcoded():
+    words = " ".join(f"w{i}" for i in range(60))
+    draft = {"format": "short_video", "hook": "H", "caption": "cap", "script": words,
+             "scenes": [{"visual": "v", "duration_s": 30.0}], "caption_words": 30}
+    brief = {"caption_words": 30}
+    sc = build_shorts_pack.split_scenes(draft, brief)
+    pack = build_shorts_pack.make_ops("personal", brief, draft, sc)
+    caps = next(o for o in pack["ops"] if o["op"] == "set_captions")["items"]
+    assert len(caps[0]["text"].split()) == 30, caps[0]["text"]
+    assert caps[0]["end"] - caps[0]["start"] > 2.6, caps[0]
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

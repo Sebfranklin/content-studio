@@ -426,6 +426,11 @@ def set_stage(rdir, stage, **extra):
             _f.flock(_lf.fileno(), _f.LOCK_UN)
 
 
+def resolve_render_ratio(arg_ratio, brief, draft):
+    fmt = str((draft or {}).get("format", (brief or {}).get("format", "single_card"))).lower()
+    return arg_ratio or (brief or {}).get("ratio") or (draft or {}).get("ratio") or ("9:16" if fmt == "short_video" else "1:1")
+
+
 def cmd_render(args):
     rdir, brief, draft, hooks = load_run(args.run_id)
     preview = bool(getattr(args, "preview", False))
@@ -441,7 +446,8 @@ def cmd_render(args):
             return fail("QA has not passed; run studio.py draft again first", 2)
         return fail("QA is stale or failing for the current draft; run studio.py draft again first"
                     + ((" (" + errs[:160] + ")") if errs else ""), 2)
-    ratio = args.ratio or brief.get("ratio") or "1:1"
+    fmt = str(draft.get("format", brief.get("format", "single_card"))).lower()
+    ratio = resolve_render_ratio(args.ratio, brief, draft)
     set_stage(rdir, "render_started", preview=preview)
     # External design lane: a hand-written design.html from the chat model is used
     # as-is; render_carousel still enforces its QA and the PNG checks.
@@ -471,7 +477,6 @@ def cmd_render(args):
         except Exception as _e:
             return fail("external design meta failed: " + str(_e)[:200], 1)
 
-    fmt = str(draft.get("format", brief.get("format", "single_card"))).lower()
     track = brief.get("track") or "personal"
     files, tweets = [], []
     # Opt-in image lane: only when the brief asked for one. One call, one file.

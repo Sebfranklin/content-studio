@@ -225,8 +225,12 @@ def make_ops(track, brief, draft, scenes):
     # captions from script split into short lines
     script = str(draft.get("script", "")).strip() or str(draft.get("hook", "")).strip() or "Short video"
     words = script.split()
-    try: chunk_n = max(1, min(12, int(brief.get("caption_words") or draft.get("caption_words") or 4)))
+    try: chunk_n = max(1, int(brief.get("caption_words") or draft.get("caption_words") or 4))
     except Exception: chunk_n = 4
+    max_words_opt = brief.get("max_words_per_caption") or draft.get("max_words_per_caption")
+    if max_words_opt:
+        try: chunk_n = min(chunk_n, max(1, int(max_words_opt)))
+        except Exception: pass
     chunks = [" ".join(words[i:i + chunk_n]) for i in range(0, len(words), chunk_n)] or ["Short video"]
     rate = max(1.8, min(3.2, len(words) / max(total_dur(scenes), 1)))
     cap_items, cur = [], 0.0
@@ -234,8 +238,15 @@ def make_ops(track, brief, draft, scenes):
     for i, ch in enumerate(chunks, 1):
         if cur >= cap_total - 0.05:
             break
-        dur = max(0.7, min(2.6, len(ch.split()) / rate))
-        dur = min(dur, max(0.05, cap_total - cur))
+        dur = len(ch.split()) / rate
+        try:
+            mn = brief.get("caption_min_sec", draft.get("caption_min_sec"))
+            mx = brief.get("caption_max_sec", draft.get("caption_max_sec"))
+            if mn is not None: dur = max(dur, float(mn))
+            if mx is not None: dur = min(dur, float(mx))
+        except Exception:
+            pass
+        dur = max(0.05, min(dur, max(0.05, cap_total - cur)))
         cap_items.append({"id": f"c{i}", "text": ch, "start": round(cur, 2), "end": round(cur + dur, 2)})
         cur += dur
     cap_font = brief.get("caption_font") or draft.get("caption_font") or "sans-serif"
