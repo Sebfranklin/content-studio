@@ -86,7 +86,23 @@ def layout_qa(html_path, W, H, timeout=60):
           "var iy=Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));"
           "if(ix*iy>0.25*Math.min(a.w*a.h,b.w*b.h))ov.push([a.t,b.t]);}}"
           "var maxY=0;for(var k=0;k<boxes.length;k++){maxY=Math.max(maxY,boxes[k].y+boxes[k].h);}"
-          "return JSON.stringify({overlaps:ov.slice(0,8),maxY:maxY,H:window.innerHeight});"
+          "var cover=[];for(var m=0;m<boxes.length;m++){var b=boxes[m],el=els[m];"
+          "if(el.closest('svg'))continue;"
+          "var pts=[[b.x+b.w/2,b.y+b.h/2],[b.x+4,b.y+4],[b.x+b.w-4,b.y+4],[b.x+4,b.y+b.h-4],[b.x+b.w-4,b.y+b.h-4]];"
+          "for(var n=0;n<pts.length;n++){var hit=document.elementFromPoint(pts[n][0],pts[n][1]);"
+          "var sr=hit&&hit.closest&&hit.closest('svg');"
+          "if(sr&&(el.compareDocumentPosition(sr)&Node.DOCUMENT_POSITION_FOLLOWING)){cover.push(b.t);break;}}}"
+          "var svgIssues=[];var svgs=document.querySelectorAll('.slide svg');"
+          "for(var s=0;s<svgs.length;s++){"
+          "var shapes=[].slice.call(svgs[s].querySelectorAll('rect,circle,ellipse,line,path,polygon,polyline')).filter(function(e){var r=e.getBoundingClientRect();return r.width>1||r.height>1;});"
+          "if(shapes.length<2){svgIssues.push('svg '+(s+1)+' has fewer than 2 primitives');continue;}"
+          "for(var q=0;q<shapes.length;q++){var sh=shapes[q];if(sh.tagName.toLowerCase()!=='rect')continue;"
+          "if(parseFloat(sh.getAttribute('rx')||0)>12)continue;"
+          "var rr=sh.getBoundingClientRect();if(rr.width<70||rr.height<40)continue;"
+          "var inner=0;for(var z=0;z<shapes.length;z++){if(z===q)continue;var rz=shapes[z].getBoundingClientRect();"
+          "var cx=rz.x+rz.width/2,cy=rz.y+rz.height/2;if(cx>rr.x+2&&cx<rr.right-2&&cy>rr.y+2&&cy<rr.bottom-2)inner++;}"
+          "if(inner<1)svgIssues.push('blank card-like rect in svg '+(s+1));}}"
+          "return JSON.stringify({overlaps:ov.slice(0,8),maxY:maxY,H:window.innerHeight,covered:cover.slice(0,6),svg_issues:Array.from(new Set(svgIssues)).slice(0,6)});"
           "})()")
     inject = "<script>window.addEventListener('load',function(){document.title=" + js + ";});</script>"
     tmp = "%s.probe.%d.html" % (html_path, os.getpid())
@@ -94,6 +110,7 @@ def layout_qa(html_path, W, H, timeout=60):
         html = open(html_path, encoding="utf-8").read()
         open(tmp, "w", encoding="utf-8").write(html.replace("</body>", inject + "</body>"))
         p = subprocess.run(["chromium", "--headless=new", "--no-sandbox", "--disable-gpu",
+                            "--window-size=%d,%d" % (W, H),
                             "--virtual-time-budget=3000", "--dump-dom", "file://" + tmp],
                            capture_output=True, text=True, timeout=timeout)
         m = re.search(r"<title>(.*?)</title>", p.stdout or "", re.S)
@@ -110,6 +127,10 @@ def layout_qa(html_path, W, H, timeout=60):
         issues.append("overlapping text blocks: " + "; ".join(" | ".join(x) for x in data["overlaps"][:3]))
     if data.get("maxY", H) < H * 0.65:
         issues.append("bottom 35%% of the slide is empty (maxY=%d of %d)" % (data["maxY"], H))
+    if data.get("covered"):
+        issues.append("SVG shapes painted over text: " + "; ".join(data["covered"][:4]))
+    if data.get("svg_issues"):
+        issues.append("diagram QA: " + "; ".join(data["svg_issues"][:4]))
     return {"ok": not issues, "issues": issues, "maxY": data.get("maxY")}
 
 

@@ -47,6 +47,7 @@ CRAFT RULES:
 - Typography: choose local fonts that fit the subject and tone (display + body with clear hierarchy). Use sentence case or deliberate poster caps; selective colour on 1-2 key words; let type be a visual element (cropped, stacked, outlined, repeated as texture) rather than a neutral text box. Tilted sticker/pill rotated 1-4 degrees where fitting. Halftone dots, print grain and paper texture only when they fit the material.
 - Include one or more bespoke inline SVG scenes/objects per slide or across the deck that illustrate the actual copy; avoid generic stock icons and emoji.
 - Include 1-3 crisp inline SVG spot illustrations/icons or geometric motifs per deck (e.g., phone, envelope, browser window, question mark, heart, arrow, coins, checklist) so no-photo slides still feel art-directed. Inline SVG only, positioned inside a wrapper div. Keep SVGs minimal and geometrically crisp: clean shapes, consistent stroke widths, no tangled/overlapping strokes, and never let SVG strokes or shapes overlap text.
+- SVG DIAGRAM CRAFT: an illustration must read instantly as the exact thing it names, built from separate named primitives (a hand = palm + four fingers + thumb; a bird = folded triangles; a phone = body + screen + cards). NEVER draw a hand, bird, body or face as one closed blob path. Every arrow starts at one visible shape and ends on another visible shape — never point an arrow at empty space. Every standing object rests on its surface (object bottom equals surface top; no floating). Every card/pill/sticker inside an SVG must contain at least two detail marks (icon, text bars, fold line) — blank rectangles are forbidden. Nothing may be clipped by a slide edge. Never let SVG shapes paint over text.
 - ZERO hardcoded grid-line backgrounds. ZERO awkward horizontal gradient band seams. ZERO solid flat blocks overlapping or cutting through text/cards. Do not repeat the same box/card style every slide.
 - Slide 1 of a multi-slide carousel includes a small tilted pill "SWIPE →" (creative, quiet, near bottom edge, with a small SVG arrow). Single cards MUST omit all swipe cues and pointing arrows (no arrow icon, no "Swipe", no pointing hand/shape).
 - Never repeat the exact same phrase in both the body text and a badge/kicker/pill on the same slide; badge/pill text must add context or a short label, not duplicate the headline/body.
@@ -57,7 +58,69 @@ CRAFT RULES:
 - Follow the requested slide count exactly when a number/range is given; when the count is auto, honor the draft's slides (the story decides the number — do not force a fixed template count). Keep total HTML concise enough to finish completely; never cut off mid-tag.
 - Accessibility: strong contrast (>=4.5:1 body, >=3:1 large display), generous empty space, readable hierarchy. NEVER use the same or near-identical colour for text and its background/layer; check every text block against the colour directly behind it before finishing.
 - All quotes/claims must come from the supplied draft/facts; do not invent stats, prices or services. Trixel scope language must match supplied catalog info; never offer excluded services.
+- SELF-CHECK BEFORE RETURNING: for each SVG diagram write one mental audit line — subject, its separate parts, what it sits on, and confirm its bounding box does not cover any text box. Fix any diagram that fails before outputting.
 - CONCISE BUDGET: keep total HTML within the html_budget_kb supplied in the JSON payload (default 12KB), compact CSS, reuse classes, no comments, no JS, no base64 images, minimal repeated markup. Every slide and the document MUST be fully closed (</div></div></html>) within the token budget."""
+
+
+DESIGN_CRITIC_SYSTEM = """You are a code-only design critic for Franklin's social carousels. You see ONLY the HTML/CSS/SVG source, never rendered images. Judge two things: (1) DIAGRAM CORRECTNESS — does each inline SVG show the exact object it claims, built from complete separate parts, fully inside the slide, seated/connected correctly (arrows link two visible shapes, objects rest on surfaces, no closed blob pretending to be anatomy, no blank cards)? (2) VISUAL APPEAL — is the composition poster-grade and exciting: strong focal anchor, clear hierarchy, dramatic scale contrast, confident colour roles and contrast, fresh layout variety, no off-palette text on its own background, no lifeless text-box slides? Be specific and reference slide ids. Return ONLY JSON: {"verdict":"ready"|"fix","diagram_issues":["..."],"appeal_issues":["..."],"fixes":["..."]}."""
+
+
+def _parse_critic_json(text):
+    try:
+        m = re.search(r"\{.*\}", text or "", re.S)
+        if m:
+            return json.loads(m.group(0))
+    except Exception:
+        pass
+    return None
+
+
+def critique_design(run_id, html_text, context, tier=None, model=None, max_tokens=16000):
+    """Code-only critic between generation and render: diagram correctness + appeal.
+
+    Returns (html_text, critic_record). On any model/parse failure the original
+    HTML is kept and the failure is recorded, never raised.
+    """
+    record = {"ran": False}
+    try:
+        payload = {"task": "design_critique", "run_id": run_id,
+                   "context": context, "html": html_text}
+        out, _u = writer.call_sail(DESIGN_CRITIC_SYSTEM, json.dumps(payload, ensure_ascii=False),
+                                   tier=tier, mode="design_critic", run_id=run_id,
+                                   timeout=240, temperature=0.2, max_tokens=1800,
+                                   reasoning_effort="none", model=model)
+        verdict = _parse_critic_json(out)
+        if not verdict:
+            record.update({"ran": True, "parsed": False, "raw": (out or "")[:400]})
+            return html_text, record
+        record.update({"ran": True, "parsed": True, "verdict": verdict.get("verdict"),
+                       "diagram_issues": verdict.get("diagram_issues") or [],
+                       "appeal_issues": verdict.get("appeal_issues") or []})
+        fixes = verdict.get("fixes") or []
+        if verdict.get("verdict") != "fix" or not (fixes or record["diagram_issues"] or record["appeal_issues"]):
+            return html_text, record
+        repair_payload = {"task": "critic_repair", "run_id": run_id,
+                          "critic_findings": verdict,
+                          "instructions": "Apply every finding. Keep the same deck and palette, fix all diagram and appeal issues, return the FULL corrected HTML only, complete through </html>.",
+                          "previous_html": html_text}
+        fixed, _u2 = writer.call_sail(DESIGN_SYSTEM, json.dumps(repair_payload, ensure_ascii=False),
+                                      tier=tier, mode="design_critic_repair", run_id=run_id,
+                                      timeout=420, temperature=0.4, max_tokens=max_tokens,
+                                      reasoning_effort="none", model=model)
+        fixed_html = strip_fences(fixed)
+        if extract_slides(fixed_html) and "</html>" in fixed_html.lower():
+            record["repaired"] = True
+            try:
+                open(os.path.join(ROOT, "runs", run_id, "design_precritic.html"), "w", encoding="utf-8").write(html_text)
+            except Exception:
+                pass
+            return fixed_html, record
+        record["repaired"] = False
+        record["repair_rejected"] = "no slides or truncated"
+        return html_text, record
+    except Exception as e:
+        record["error"] = str(e)[:200]
+        return html_text, record
 
 
 def load_palette(track, mood):
@@ -311,12 +374,19 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
         slides = extract_slides(html_text)
     if not slides:
         raise RuntimeError("design HTML had no .slide blocks")
+    context = {"ratio": ratio, "width": W, "height": H, "slide_count": len(slides),
+               "draft_idea": (brief.get("idea") or "")[:400]}
+    html_text, critic = critique_design(run_id, html_text, context, tier=tier,
+                                        model=brief.get("model") or None, max_tokens=max_tokens)
+    slides = extract_slides(html_text)
+    if not slides:
+        raise RuntimeError("design HTML had no .slide blocks after critic")
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html_text)
     meta = {"run_id": run_id, "ratio": ratio, "w": W, "h": H, "signature": sig, "slide_count": len(slides),
             "track": track, "model": usage.get("model"), "tier": usage.get("tier"),
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "usage": usage, "slide_names": [re.search(r'data-name=["\']([^"\']*)', s).group(1) if re.search(r'data-name=["\']([^"\']*)', s) else f"slide-{i+1}" for i, s in enumerate(slides)]}
+            "usage": usage, "slide_names": [re.search(r'data-name=["\']([^"\']*)', s).group(1) if re.search(r'data-name=["\']([^"\']*)', s) else f"slide-{i+1}" for i, s in enumerate(slides)], "critic": critic}
     write_json(meta_path, meta)
     return {"ok": True, "output": out_path, "meta": meta}
 
