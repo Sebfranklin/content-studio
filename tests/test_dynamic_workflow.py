@@ -376,6 +376,26 @@ def test_pill_overlay_not_forced_to_top_zone():
     assert not any("0.4" in e or "top safe" in e for e in errs), errs
     assert any("out of frame" in e for e in errs), errs
 
+def test_image_prompt_caption_band_clamped_and_tags_never_cut():
+    rid = "__test_bandclamp_" + str(os.getpid()); rdir = os.path.join(ROOT, "runs", rid); os.makedirs(rdir, exist_ok=True)
+    try:
+        draft = {"format": "short_video", "hook": "H", "script": "One line.", "visual_mode": "ai_art_prompt",
+                 "scenes": [{"visual": "room", "duration_s": 2.0}], "caption_style": {"y": 0.2}}
+        brief = {"track": "personal", "format": "short_video", "ratio": "9:16", "visual": "ai_art_prompt"}
+        json.dump({"draft": draft}, open(os.path.join(rdir, "04_draft.json"), "w"))
+        json.dump(brief, open(os.path.join(rdir, "brief.json"), "w"))
+        import subprocess
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "build_shorts_pack.py"), "--run-id", rid], check=True, capture_output=True)
+        txt = open(os.path.join(rdir, "shorts", "image_prompts.txt")).read()
+        assert "0.50-0.62" in txt and "0.50-0.32" not in txt, txt
+    finally:
+        shutil.rmtree(rdir, ignore_errors=True)
+    tags = "tags " + " ".join(f"#Tag{i}" for i in range(40))
+    out = studio._with_tags("body text", tags, 80)
+    assert len(out) <= 80
+    for tok in out.split():
+        if tok.startswith("#"): assert tok in tags.split(), tok
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

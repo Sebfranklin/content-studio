@@ -106,10 +106,17 @@ def _dynamic_tags(draft, brief=None):
 
 def _with_tags(body, tags, limit):
     body = str(body or "").strip()
-    if not tags:
+    tag_list = str(tags or "").split()
+    if not tag_list:
         return body[:limit]
-    room = max(0, limit - len(tags) - 1)
-    return (body[:room].rstrip() + " " + tags).strip()[:limit]
+    # keep whole tags; only drop trailing whole tags if the tags alone exceed the limit
+    while tag_list and len(" ".join(tag_list)) >= limit:
+        tag_list.pop()
+    if not tag_list:
+        return body[:limit]
+    t = " ".join(tag_list)
+    room = max(0, limit - len(t) - 1)
+    return (body[:room].rstrip() + " " + t).strip()[:limit]
 
 
 def captions(draft, track, brief=None):

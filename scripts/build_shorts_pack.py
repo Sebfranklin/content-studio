@@ -434,7 +434,8 @@ def main():
                 if src.get("caption_y") is not None:
                     try: cap_y = float(src.get("caption_y")); break
                     except Exception: pass
-            bot_band = brief.get("bottom_safe_band") or draft.get("bottom_safe_band") or f"{max(0.5, float(cap_y)-0.12):.2f}-{min(1.0, float(cap_y)+0.12):.2f}"
+            cap_y = max(0.5, min(0.92, cap_y))
+            bot_band = brief.get("bottom_safe_band") or draft.get("bottom_safe_band") or f"{max(0.5, cap_y-0.12):.2f}-{min(1.0, cap_y+0.12):.2f}"
             lines.append(f"Scene {s['n']:02d} ({ratio_txt}, text-free, no captions): {desc}. Reserve calm empty bands at y {top_band} top and y {bot_band} bottom for overlays/captions; keep subject in middle; soft light matching the brief's style, cohesive palette.")
     else:
         lines.append("# AI art / stickman mode not active; enable one of those visual modes for scene prompts.")
