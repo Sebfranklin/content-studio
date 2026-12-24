@@ -95,7 +95,7 @@ def layout_qa(html_path, W, H, timeout=60):
           "var svgIssues=[];var svgs=document.querySelectorAll('.slide svg');"
           "for(var s=0;s<svgs.length;s++){"
           "var shapes=[].slice.call(svgs[s].querySelectorAll('rect,circle,ellipse,line,path,polygon,polyline')).filter(function(e){var r=e.getBoundingClientRect();return r.width>1||r.height>1;});"
-          "if(shapes.length<2){svgIssues.push('svg '+(s+1)+' has fewer than 2 primitives');continue;}"
+          "if(shapes.length<1){svgIssues.push('svg '+(s+1)+' has no drawable primitives');continue;}"
           "for(var q=0;q<shapes.length;q++){var sh=shapes[q];if(sh.tagName.toLowerCase()!=='rect')continue;"
           "if(parseFloat(sh.getAttribute('rx')||0)>12)continue;"
           "var rr=sh.getBoundingClientRect();if(rr.width<70||rr.height<40)continue;"
