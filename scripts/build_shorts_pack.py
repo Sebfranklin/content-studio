@@ -58,7 +58,8 @@ def split_scenes(draft, brief):
     if isinstance(scenes, list) and scenes:
         for i, s in enumerate(scenes, 1):
             if isinstance(s, dict):
-                dv = s.get("duration_s", s.get("duration"))
+                dv = s.get("duration_s")
+                if dv in (None, ""): dv = s.get("duration")
                 try: dur = float(dv) if dv not in (None, "") else None
                 except Exception: dur = None
                 out.append({"n": i, "visual": str(s.get("visual", "")),
@@ -220,20 +221,32 @@ def validate_ops(pack):
                 errs.append("custom fx too long")
         if op.get("op") == "add_track":
             tr = op.get("track", {})
+            if not isinstance(tr, dict):
+                errs.append("track must be an object"); continue
             anim = tr.get("anim", {})
+            if not isinstance(anim, dict):
+                errs.append(f"{tr.get('id')} anim must be an object"); anim = {}
             for side in ("from", "to"):
                 pose = anim.get(side, {})
+                if not isinstance(pose, dict):
+                    errs.append(f"{tr.get('id')} {side} must be an object"); continue
                 if set(pose.keys()) != {"scale", "x", "y", "rot", "opacity"}:
                     errs.append(f"{tr.get('id')} {side} keys mismatch")
-                if not (0.5 <= pose.get("scale", 0) <= 2.2):
+                try:
+                    sc, px, py = float(pose.get("scale", 0)), float(pose.get("x", 0)), float(pose.get("y", 0))
+                    rr, opv = float(pose.get("rot", 0)), float(pose.get("opacity", 0))
+                except (TypeError, ValueError):
+                    errs.append(f"{tr.get('id')} {side} pose values must be numbers"); continue
+                if not (0.5 <= sc <= 2.2):
                     errs.append(f"{tr.get('id')} {side} scale out of bounds")
-                if not (-240 <= pose.get("x", 0) <= 240 and -240 <= pose.get("y", 0) <= 240):
+                if not (-240 <= px <= 240 and -240 <= py <= 240):
                     errs.append(f"{tr.get('id')} {side} x/y out of bounds")
-                if not (-35 <= pose.get("rot", 0) <= 35):
+                if not (-35 <= rr <= 35):
                     errs.append(f"{tr.get('id')} {side} rot out of bounds")
-                if not (0 <= pose.get("opacity", 0) <= 1):
+                if not (0 <= opv <= 1):
                     errs.append(f"{tr.get('id')} {side} opacity out of bounds")
-            if (tr.get("transition") or {}).get("type") not in TRANSITIONS:
+            tr_cfg = tr.get("transition") or {}
+            if not isinstance(tr_cfg, dict) or tr_cfg.get("type") not in TRANSITIONS:
                 errs.append(f"{tr.get('id')} transition invalid")
         if op.get("op") == "set_captions":
             try:
@@ -243,7 +256,14 @@ def validate_ops(pack):
             except (TypeError, ValueError):
                 errs.append("captions y must be a number")
         if op.get("op") == "set_overlays":
-            for it in op.get("items", []):
+            # clearance must follow the actual caption y in this payload (default 0.78)
+            cap_ys = []
+            for oo in ops:
+                if isinstance(oo, dict) and oo.get("op") == "set_captions":
+                    try: cap_ys.append(float((oo.get("style") or {}).get("y", 0.78)))
+                    except (TypeError, ValueError): cap_ys.append(0.78)
+            cap_y = cap_ys[-1] if cap_ys else 0.78
+            for it in op.get("items", []) or []:
                 if not isinstance(it, dict):
                     errs.append("overlay item must be an object"); continue
                 try: oy = float(it.get("y", 0))
@@ -251,7 +271,7 @@ def validate_ops(pack):
                     errs.append("overlay y must be a number"); continue
                 if it.get("kind") == "pill" and not (0.02 <= oy <= 0.25):
                     errs.append("pill overlay y out of top safe zone")
-                if abs(oy - 0.78) < 0.14:
+                if abs(oy - cap_y) < 0.14:
                     errs.append("overlay enters caption clearance")
     return errs
 

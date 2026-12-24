@@ -89,6 +89,45 @@ def test_writer_schema_has_hashtags_and_numeric_duration():
     assert '"hashtags"' in sv and "duration_s must be a number" in sv and "40-65" not in sv
     assert '"hashtags"' in writer.draft_instructions("carousel", "auto")
 
+def test_validate_ops_bad_anim_does_not_crash():
+    pack = {"ops": [{"op": "add_track", "track": {"id": "t1", "anim": {"from": {"scale": "bad", "x": 0, "y": 0, "rot": 0, "opacity": 1}, "to": "nope"}, "transition": "bad"}}]}
+    errs = build_shorts_pack.validate_ops(pack)
+    assert errs and any("numbers" in e or "object" in e or "transition" in e for e in errs)
+
+def test_overlay_clearance_uses_actual_caption_y():
+    pack = {"ops": [
+        {"op": "set_captions", "style": {"y": 0.6}, "items": []},
+        {"op": "set_overlays", "items": [{"kind": "pill", "y": 0.11}, {"kind": "headline", "y": 0.65}]}]}
+    errs = build_shorts_pack.validate_ops(pack)
+    assert not any("caption clearance" in e for e in errs if "0.65" in e)
+    assert any("overlay enters caption clearance" in e for e in errs)  # 0.65 collides with 0.6
+
+def test_split_scenes_empty_duration_s_falls_back_to_duration():
+    d = {"scenes": [{"visual": "v", "duration_s": None, "duration": 4.2}], "script": "x"}
+    sc = build_shorts_pack.split_scenes(d, {})
+    assert abs(sc[0]["duration"] - 4.2) < 1e-6
+
+def test_short_video_captions_keep_hashtags():
+    d = {"format": "short_video", "hook": "Hook", "caption": "Caption text", "hashtags": ["#One", "#Two"]}
+    cap = studio.captions(d, "personal", {"hashtags": ["#Brief"]})
+    assert cap["tiktok"].endswith("#Brief")
+
+def test_range_count_scales_budget():
+    # simulate design_html budget logic via generate_design monkeypatch
+    captured = {}
+    def fake_call(system, user, **kw):
+        captured["tail"] = json.loads(user); captured["max_tokens"] = kw.get("max_tokens")
+        return ("<!doctype html><html><body><div class=\"slide\" id=\"s1\"></div></body></html>", {"model": "test", "tier": "asap"})
+    orig = design_html.writer.call_sail; design_html.writer.call_sail = fake_call
+    rid = "__test_range_" + str(os.getpid()); rdir = os.path.join(design_html.ROOT, "runs", rid); os.makedirs(rdir, exist_ok=True)
+    try:
+        json.dump({"track": "personal", "format": "carousel", "slide_count": "8-12", "color_mood": "auto", "visual": "pure_html", "idea": "t"}, open(os.path.join(rdir, "brief.json"), "w"))
+        json.dump({"draft": {}}, open(os.path.join(rdir, "04_draft.json"), "w"))
+        design_html.generate_design(rid, "4:5", "", True)
+        assert captured["tail"]["html_budget_kb"] > 12, captured["tail"].get("html_budget_kb")
+    finally:
+        design_html.writer.call_sail = orig; shutil.rmtree(rdir, ignore_errors=True)
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

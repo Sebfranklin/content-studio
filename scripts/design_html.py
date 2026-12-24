@@ -223,9 +223,13 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
         n = "auto (the story/draft decides; do not assume a fixed count)"
     html_budget_kb = 12
     try:
-        if isinstance(n, int) and n > 0:
-            html_budget_kb = max(12, int(n * 1.5) + 4)
-            max_tokens = max(max_tokens, min(48000, 3000 + n * 900))
+        n_budget = n if isinstance(n, int) else 0
+        if not n_budget and isinstance(n, str):
+            nums = re.findall(r"\d+", n)
+            if nums: n_budget = int(max(int(x) for x in nums))
+        if n_budget > 0:
+            html_budget_kb = max(12, int(n_budget * 1.5) + 4)
+            max_tokens = max(max_tokens, min(48000, 3000 + n_budget * 900))
     except Exception:
         pass
     tail = {

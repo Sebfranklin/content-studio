@@ -88,11 +88,30 @@ def chosen_hook(draft, hooks, brief):
     return draft.get("hook") or (brief.get("idea") or "")[:120]
 
 
+def _dynamic_tags(draft, brief=None):
+    raw_tags = []
+    for src in (brief if isinstance(brief, dict) else {}, draft):
+        if not isinstance(src, dict):
+            continue
+        for key in ("hashtags", "tags"):
+            v = src.get(key)
+            if isinstance(v, str):
+                raw_tags = v.split(); break
+            if isinstance(v, list):
+                raw_tags = [str(x) for x in v]; break
+        if raw_tags: break
+    return " ".join((t if t.startswith("#") else "#" + t) for t in raw_tags if str(t).strip())
+
+
 def captions(draft, track, brief=None):
     fmt = str(draft.get("format", "")).lower()
+    tags = _dynamic_tags(draft, brief)
     if fmt == "short_video":
+        cap = str(draft.get("caption", "")).strip()
+        if tags and tags not in cap:
+            cap = (cap + " " + tags).strip()
         return {"x": str(draft.get("hook", "")).strip()[:260],
-                "tiktok": str(draft.get("caption", "")).strip()[:280]}
+                "tiktok": cap[:280]}
     slides = draft.get("slides") or []
     head = sub = ""
     if slides and isinstance(slides[0], dict):
@@ -104,19 +123,6 @@ def captions(draft, track, brief=None):
     elif not sub and len(slides) > 1 and isinstance(slides[1], dict):
         sub = str(slides[1].get("headline", "")).strip()
     xt = (head + (" - " + sub if sub else ""))[:270]
-    # Hashtags are dynamic from the brief/draft/response; no fixed tag set.
-    raw_tags = []
-    for src in (draft, brief if isinstance(brief, dict) else {}):
-        for key in ("hashtags", "tags"):
-            v = src.get(key)
-            if isinstance(v, str):
-                raw_tags = v.split()
-                break
-            if isinstance(v, list):
-                raw_tags = [str(x) for x in v]
-                break
-        if raw_tags: break
-    tags = " ".join((t if t.startswith("#") else "#" + t) for t in raw_tags if str(t).strip())
     return {"x": xt, "tiktok": (head + " " + sub + (" " + tags if tags else "")).strip()[:300]}
 
 
