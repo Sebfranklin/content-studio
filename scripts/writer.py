@@ -55,7 +55,7 @@ SYSTEM_PREFIX = {
     "personal": SHARED_RULES + """
 TRACK=personal (@thefranklinseb, X + TikTok, WAT). Mission: relatable hooks first, Christ-centered truth, plain analogies. Voice: warm, direct, grounded; never preachy or churchy. Never shame the reader. Original quote or Bible verse when asked; quote accurately, no fake attributions.""",
     "trixel": SHARED_RULES + """
-TRACK=trixel (Trixel Technologies, separate business account, WAT). Voice: honest, practical, plain-English engineer explaining scope and value; zero hype. Never promise: business email, cybersecurity audits, pentests, malware/security monitoring, WhatsApp AI/API bots, advanced SEO campaigns, guaranteed ranking or first page, unlimited hosting/revisions/maintenance/development, standalone consultation. Prices and inclusions must match the provided catalog service exactly; if custom, say custom quote. Palette note: royal_blue requested, site CSS observed #080a0f / #d7ff38 / #fff8e9 / #28404c.""",
+TRACK=trixel (Trixel Technologies, separate business account, WAT). Voice: honest, practical, plain-English engineer explaining scope and value; zero hype. Never promise: business email, cybersecurity audits, pentests, malware/security monitoring, WhatsApp AI/API bots, advanced SEO campaigns, guaranteed ranking or first page, unlimited hosting/revisions/maintenance/development, standalone consultation. Prices and inclusions must match the provided catalog service exactly; if custom, say custom quote. Use brand/style colors from the supplied brief or catalog when provided; never force a fixed palette when the brief does not ask for one.""",
 }
 
 REWRITE_SYSTEM = SHARED_RULES + """
@@ -270,7 +270,7 @@ def run_hooks(run_id, exclude=None, note="", count=3):
         "track": track,
         "topic": (brief.get("idea") or brief.get("repo_seed") or "")[:500],
         "format": brief.get("format", "single_card"),
-        "visual": brief.get("visual", "clean_light"),
+        "visual": brief.get("visual", "auto"),
         "facts": fact_items,
         "history": hist,
         "hook_count": count, "schema": {"hooks": [{"index": 1, "label": "Contrast/Conflict|Named News/Quote|Relatable Curiosity|other", "hook": "scroll-stopping opener <=25 words", "why": "1-line why it works", "keywords": ["3-5 search keywords"], "facts": [{"claim": "short fact", "url": "exact url from facts", "date": "exact date from facts"}]}]},
@@ -313,18 +313,19 @@ def draft_instructions(fmt, visual):
     if fmt in ("x_post", "x-post"):
         return common + ' Schema: {"format":"x_post","tweets":["one complete X post <=280 weighted chars, connected sentences, 0 links, 0 hashtags"]}'
     if fmt in ("x_thread", "x-thread", "thread"):
-        return common + ' Schema: {"format":"x_thread","tweets":["tweet 1","tweet 2","tweet 3","tweet 4"]} — 4 to 6 tweets, each <=280 weighted chars, complete connected sentences, 0 links, 0 hashtags.'
+        return common + ' Schema: {"format":"x_thread","tweets":["tweet 1","tweet 2","tweet 3","tweet 4"]} — as many tweets as the idea needs (no fixed count), each <=280 weighted chars, complete connected sentences, 0 links, 0 hashtags.'
     if fmt in ("short_video", "short-video", "shorts"):
-        return common + (' Schema: {"format":"short_video","script":"spoken script 40-65s, kallaway zig-zag",'
+        return common + (' Schema: {"format":"short_video","script":"spoken script: choose length from the brief or the story (no fixed template length), kallaway zig-zag",'
                          '"caption":"TikTok caption <=220 chars with tri-layer search keyword","search_keywords":["3-5 phrases"],'
                          '"tts_gemini":{"style":"one short delivery style block","text":"verbatim spoken text with max 4-6 <pause>/<emphasis> style tags, no SSML, no timestamps"},'
                          '"tts_assemblyai":{"text":"same verbatim script, zero tags"},'
-                         '"scenes":[{"scene":1,"visual":"image or clip direction","on_screen":"short overlay","duration_s":4}]}')
+                         '"scenes":[{"scene":1,"visual":"image or clip direction","on_screen":"optional overlay only if requested","duration_s":"choose per beat"}]} — as many scenes as the script needs; every scene must carry a visual and timing direction.')
     if fmt in ("carousel", "carousel_1x1", "1x1"):
         return common + (' Schema: {"format":"carousel","slides":[{"headline":"short 3-8 words","subline":"one complete sentence under 25 words",'
-                         '"image_prompt":"detailed 3:4 photographic prompt with setting, light, mood and empty top third for text","visual_mode":"clean_light|dark_amber|royal_blue|stickman_ref|ai_art_prompt"}]} — 5 to 8 slides. Each slide visually distinct: NO repetitive numbered 01/08 template, vary composition, alternate image/text focus, no cookie-cutter layout.')
+                         '"image_prompt":"detailed visual prompt for the subject: state the ratio (3:4 for stills, 9:16 for video), setting, light direction, mood, composition, and the ANIMATION ANCHORS (where moving objects sit and which way they move) plus calm caption space",'
+                         '"visual_mode":"auto or the requested visual from the brief; no fixed palette"}]} — choose the number of slides dynamically from the topic and story; the brief may set an exact count or range, never assume a fixed template number. Each slide visually distinct: NO repetitive numbered 01/08 template, vary composition, alternate image/text focus, no cookie-cutter layout.')
     return common + (' Schema: {"format":"single_card","slides":[{"headline":"quote/verse <=20 words","subline":"optional reflection 7-14 words",'
-                     '"image_prompt":"text-free visual prompt reserving calm negative space" or "","visual_mode":"clean_light|dark_amber|royal_blue|stickman_ref|ai_art_prompt"}]} — exactly 1 slide.')
+                     '"image_prompt":"text-free visual prompt reserving calm negative space; state ratio, light and composition" or "","visual_mode":"auto or the requested visual from the brief; no fixed palette"}]} — exactly 1 slide.')
 
 
 def run_draft(run_id, hook_index, tier="asap"):
@@ -339,12 +340,12 @@ def run_draft(run_id, hook_index, tier="asap"):
     hook = hooks[hook_index - 1]
     track = brief.get("track", "personal")
     fmt = brief.get("format", "single_card")
-    visual = brief.get("visual", "clean_light")
+    visual = brief.get("visual", "auto")
     sys_prefix = SYSTEM_PREFIX.get(track, SYSTEM_PREFIX["personal"])
     if fmt in ("short_video", "short-video", "shorts"):
         sys_prefix += "\nFormat-specific: short video for TikTok; spoken script 40-65 seconds; tri-layer SEO keyword."
     elif fmt in ("carousel", "single_card", "carousel_1x1"):
-        sys_prefix += "\nFormat-specific: storyboard slides; every slide looks visually distinct, no numbered cookie-cutter template; image prompts are text-free and reserve calm negative space."
+        sys_prefix += "\nFormat-specific: storyboard slides; number of slides is dynamic from the story/brief (no fixed template count); every slide looks visually distinct, no numbered cookie-cutter template; image prompts are text-free, include ratio/light/ANIMATION ANCHORS and reserve calm negative space; never force a fixed palette."
     tail = {
         "task": "draft",
         "track": track,

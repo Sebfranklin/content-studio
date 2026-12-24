@@ -37,50 +37,76 @@ def write_json(p, d):
 
 
 def fx_code(track):
-    if track == "trixel":
-        return ("const g=ctx.createRadialGradient(width*.5,height*.38,20,width*.5,height*.38,width*.72);"
-                "const a=(.13+.07*Math.sin(t*2.2))*params.glow;g.addColorStop(0,`rgba(29,78,216,${a})`);"
-                "g.addColorStop(1,'rgba(147,197,253,0)');ctx.fillStyle=g;ctx.fillRect(0,0,width,height);")
-    return ("for(let i=0;i<params.count;i++){const x=(rand()*width+Math.sin(t*1.7+i)*24+width)%width;"
+    # Theme comes from params (brief/draft), never a fixed amber/blue palette.
+    return ("const hue=params.hue===undefined?210:params.hue;"
+            "const g=ctx.createRadialGradient(width*.5,height*.38,20,width*.5,height*.38,width*.72);"
+            "const a=(.10+.06*Math.sin(t*2.2))*params.glow;g.addColorStop(0,`hsla(${hue},55%,62%,${a})`);"
+            "g.addColorStop(1,`hsla(${hue},55%,62%,0)`);ctx.fillStyle=g;ctx.fillRect(0,0,width,height);"
+            "for(let i=0;i<params.count;i++){const x=(rand()*width+Math.sin(t*1.7+i)*24+width)%width;"
             "const y=((rand()*height-t*params.speed*(.55+rand()*.6))%height+height)%height;"
-            "const a=(.22+.34*rand())*(.72+.28*Math.sin(t*2+i));"
-            "ctx.fillStyle=`rgba(250,204,21,${a})`;ctx.beginPath();ctx.arc(x,y,1.4+rand()*3.1,0,6.283);ctx.fill();}")
+            "const al=(.16+.26*rand())*(.72+.28*Math.sin(t*2+i));"
+            "ctx.fillStyle=`hsla(${hue},55%,66%,${al})`;ctx.beginPath();ctx.arc(x,y,1.2+rand()*2.6,0,6.283);ctx.fill();}")
 
 
 def split_scenes(draft, brief):
     scenes = draft.get("scenes")
     out = []
     if isinstance(scenes, list) and scenes:
-        for i, s in enumerate(scenes[:6], 1):
+        for i, s in enumerate(scenes, 1):
             if isinstance(s, dict):
+                dv = s.get("duration_s", s.get("duration"))
+                try: dur = float(dv) if dv not in (None, "") else None
+                except Exception: dur = None
                 out.append({"n": i, "visual": str(s.get("visual", "")),
                             "on_screen": str(s.get("on_screen", "")),
-                            "duration": float(s.get("duration_s", 3) or 3)})
+                            "duration": dur})
     if not out:
         script = str(draft.get("script", "")).strip()
-        parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", script) if p.strip()][:6] or ["Short video"]
+        parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", script) if p.strip()] or ["Short video"]
         for i, p in enumerate(parts, 1):
             words = p.split()
-            dur = max(1.8, min(6.0, len(words) / 2.6))
-            out.append({"n": i, "visual": "", "on_screen": " ".join(words[:5]), "duration": round(dur, 2)})
-    # ensure gentle durations and <=6 scenes
-    total = sum(s["duration"] for s in out) or 1
+            dur = max(0.8, len(words) / 2.6)
+            out.append({"n": i, "visual": "", "on_screen": "", "duration": round(dur, 2)})
+    # durations are dynamic: honor supplied timing, estimate only missing ones; no hard scene cap
     for s in out:
-        s["duration"] = round(max(1.6, min(6.0, s["duration"])), 2)
-    return out[:6]
+        if s.get("duration") is None:
+            words = len((s.get("on_screen") or s.get("visual") or "").split()) or 6
+            s["duration"] = round(max(0.8, min(20.0, words / 2.6)), 2)
+        s["duration"] = round(max(0.4, float(s["duration"])), 2)
+    return out
+
+
+def _theme(brief, draft, track):
+    """Resolve theme from the response/draft/brief; neutral defaults only if nothing supplied."""
+    theme = {}
+    for source in (draft, brief):
+        for key in ("palette", "theme", "colors"):
+            if isinstance(source.get(key), dict):
+                theme.update(source[key])
+        for key in ("bg", "background", "accent", "accent_solid", "ink", "highlight", "accent_hue"):
+            if source.get(key) not in (None, ""):
+                theme[key] = source[key]
+    bg = theme.get("bg") or theme.get("background") or "#0B0D12"
+    accent = theme.get("accent") or theme.get("highlight") or "#D9DDE3"
+    accent_solid = theme.get("accent_solid") or accent
+    hue = theme.get("accent_hue", 210)
+    try: hue = int(float(hue))
+    except Exception: hue = 210
+    return bg, accent, accent_solid, hue
 
 
 def make_ops(track, brief, draft, scenes):
-    bg = "#07122B" if track == "trixel" else "#07090F"
-    accent = "#93C5FD" if track == "trixel" else "#FACC15"
-    accent_solid = "#1D4ED8" if track == "trixel" else "#F59E0B"
-    fx_id = "royalGlow" if track == "trixel" else "amberDust"
-    fx_params = {"glow": 0.55} if track == "trixel" else {"count": 36, "speed": 74}
+    bg, accent, accent_solid, hue = _theme(brief, draft, track)
+    fx_id = "sceneAtmosphere"
+    fx_params = {"glow": 0.5, "count": int(brief.get("particle_count", draft.get("particle_count", 28)) or 28), "speed": 70, "hue": hue}
+    ratio = brief.get("ratio") or draft.get("ratio") or "9:16"
+    fps = int(brief.get("fps") or draft.get("fps") or 30)
+    res = brief.get("res") or draft.get("res") or "1080p"
     ops = [{"op": "patch_meta", "patch": {"title": (draft.get("hook") or draft.get("format") or "Short")[:80],
-                                          "ratio": "9:16", "fps": 30, "res": "1080p", "bg": bg, "fill": True}},
+                                          "ratio": ratio, "fps": fps, "res": res, "bg": bg, "fill": True}},
            {"op": "upsert_custom_fx", "id": fx_id, "def": {"params": fx_params, "code": fx_code(track)}}]
-    trans_seq = ["slideLeft", "zoom", "wipeUp", "flash", "fade", "cut"]
-    anim_seq = [
+    trans_seq = brief.get("transitions") or draft.get("transitions") or ["slideLeft", "zoom", "wipeUp", "flash", "fade", "cut"]
+    anim_seq = draft.get("anims") or brief.get("anims") or [
         {"from": {"scale": 0.94, "x": -34, "y": 14, "rot": -1.5, "opacity": 0.72}, "to": {"scale": 1.08, "x": 10, "y": -8, "rot": 0.4, "opacity": 1}},
         {"from": {"scale": 1.06, "x": 28, "y": -12, "rot": 1.2, "opacity": 0.8}, "to": {"scale": 1.14, "x": -8, "y": 6, "rot": -0.3, "opacity": 1}},
         {"from": {"scale": 0.9, "x": 0, "y": 36, "rot": 0, "opacity": 0.65}, "to": {"scale": 1.1, "x": 0, "y": -10, "rot": 0.2, "opacity": 1}},
@@ -100,7 +126,8 @@ def make_ops(track, brief, draft, scenes):
     # captions from script split into short lines
     script = str(draft.get("script", "")).strip() or str(draft.get("hook", "")).strip() or "Short video"
     words = script.split()
-    chunks = [" ".join(words[i:i + 3]) for i in range(0, len(words), 3)][:18] or ["Short video"]
+    chunk_n = max(1, int(brief.get("caption_words", draft.get("caption_words", 4)) or 4))
+    chunks = [" ".join(words[i:i + chunk_n]) for i in range(0, len(words), chunk_n)] or ["Short video"]
     rate = max(1.8, min(3.2, len(words) / max(total_dur(scenes), 1)))
     cap_items, cur = [], 0.0
     for i, ch in enumerate(chunks, 1):
@@ -113,13 +140,9 @@ def make_ops(track, brief, draft, scenes):
     ops.append({"op": "set_captions", "style": {"preset": "classic", "font": "DM Sans", "size": 40, "y": 0.78,
                                                  "color": "#FFFFFF", "highlight": accent, "bg": "rgba(11,16,32,0.72)", "anim": "pop"},
                 "items": cap_items})
-    handle = "@thefranklinseb" if track == "personal" else "TrixelTech"
-    ops.append({"op": "set_overlays", "items": [
-        {"id": "o1", "kind": "pill", "text": handle, "x": 0.5, "y": 0.11, "start": 0.0, "end": round(total_dur(scenes), 2),
-         "size": 30, "color": "#FFFFFF", "bg": "rgba(15,23,42,0.78)", "anim": "glide"},
-        {"id": "o2", "kind": "headline", "text": str(draft.get("hook", ""))[:70] or "Watch this", "x": 0.5, "y": 0.24,
-         "start": 0.15, "end": min(2.8, total_dur(scenes)), "size": 52, "color": "#FFFFFF", "bg": bg, "anim": "springLand"},
-    ]})
+    # Overlays are opt-in from the response/draft only; default is captions only.
+    overlay_items = brief.get("overlays") or draft.get("overlays") or []
+    ops.append({"op": "set_overlays", "items": overlay_items})
     return {"summary": f"Shorts-only 9:16 pack for {track}; scene_01..scene_{len(scenes):02d} ids are placeholder assets for Videen import.", "ops": ops}
 
 
@@ -137,9 +160,9 @@ def validate_ops(pack):
             errs.append("disallowed op " + str(op.get("op")))
         if op.get("op") == "patch_meta":
             p = op.get("patch", {})
-            if p.get("ratio") != "9:16" or p.get("fps") != 30 or p.get("res") != "1080p" or p.get("fill") is not True:
+            if p.get("ratio") not in ("9:16", "4:5", "3:4", "1:1", "16:9", "5:4") or p.get("fps") not in (24, 30) or p.get("res") not in ("720p", "1080p") or p.get("fill") is not True:
                 errs.append("patch_meta bounds mismatch")
-            if p.get("bg") not in ("#07090F", "#07122B"):
+            if not re.match(r"^#[0-9a-fA-F]{6}$", str(p.get("bg", ""))):
                 errs.append("patch_meta bg invalid")
         if op.get("op") == "upsert_custom_fx":
             code = (op.get("def") or {}).get("code", "")
@@ -169,8 +192,8 @@ def validate_ops(pack):
                 errs.append("captions y must be 0.78")
         if op.get("op") == "set_overlays":
             for it in op.get("items", []):
-                if it.get("kind") == "pill" and abs(float(it.get("y", 0)) - 0.11) > 1e-6:
-                    errs.append("pill overlay y must be 0.11")
+                if it.get("kind") == "pill" and not (0.02 <= float(it.get("y", 0)) <= 0.25):
+                    errs.append("pill overlay y out of top safe zone")
                 if abs(float(it.get("y", 0)) - 0.78) < 0.14:
                     errs.append("overlay enters caption clearance")
     return errs

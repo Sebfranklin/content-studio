@@ -16,7 +16,7 @@ import writer
 
 DESIGN_SYSTEM = """You are a senior editorial art director who hand-builds bespoke social carousel HTML/CSS for Franklin. Your benchmark is the XAMEN and SCREEN TIME decks: each post feels designed for its own subject, with confident typography, real composition, inline SVG illustration, stickers/pills, offset ink shadows, halftone dots, selective color highlights and clean breathing room. NEVER output generic templates.
 
-Return ONE complete self-contained HTML document. Output ONLY HTML (no markdown fences, no explanation). Use local fonts already installed: 'Bebas Neue' / 'Anton' (condensed display), 'Work Sans' (clean body), 'Source Serif 4' (editorial serif), 'DejaVu Sans' fallback. Do not load remote fonts or remote images.
+Return ONE complete self-contained HTML document. Output ONLY HTML (no markdown fences, no explanation). Use local fonts already installed; choose the typography that fits this subject, mood and optional custom_style — do not default to one house font. Do not load remote fonts or remote images.
 
 STRUCTURE (must match exactly):
 - Every slide is a root child: `<div class="slide" id="s1" data-name="hook">...</div>` with exact inline CSS width/height `Wpx` x `Hpx`, position:relative, overflow:hidden.
@@ -26,13 +26,8 @@ STRUCTURE (must match exactly):
 - One visual world per deck: same palette/type/texture across slides, but VARY composition on every slide (alternate left/right/center/split/editorial/quote layouts; never repeat one card layout on every frame).
 
 CRAFT RULES:
-- Every deck has bespoke art direction matching the emotion and topic:
-  * warning / urgent tech: deep ink + sharp red/amber punch accents, condensed display type, offset shadow.
-  * bold playful / product promo: vibrant mustard/yellow/coral/cream or crisp editorial light.
-  * faith / hope / reflection: warm cream, slate, soft gold or moody cinematic tone — vary it, do NOT default every post to black.
-  * Trixel business clarity: clean crisp light or deep ink, with Royal Blue used in tasteful accents/touches (badges, rules, pills, SVG details). NEVER force a giant flat Royal Blue wall over half the slide unless the composition truly calls for it.
-  * If a custom color/style line is supplied: honor it above generic suggestions.
-- Typography: strong display headline (Bebas Neue or Anton or Source Serif 4), clean body (Work Sans). Use sentence case or deliberate poster caps; selective color on 1-2 key words. Tight leading on display type. Tilted sticker badge/pill rotated 1-4 degrees where fitting. Subtle paper grain/halftone dots are welcome.
+- Every deck has bespoke art direction matching the subject, emotion, requested color_mood / custom_style, and supplied brief. There is NO default palette, NO default amber/ink/royal-blue scheme, and NO default font stack: derive colors, type and texture from the subject and brief. If the brief leaves the mood auto, choose a fresh direction and state it in the design; never fall back to a fixed house look.
+- Typography: choose local fonts that fit the subject and tone (display + body with clear hierarchy). Use sentence case or deliberate poster caps; selective color on 1-2 key words. Tilted sticker badge/pill rotated 1-4 degrees where fitting. Subtle paper grain/halftone dots only when they fit the material.
 - Include 1-3 crisp inline SVG spot illustrations/icons or geometric motifs per deck (e.g., phone, envelope, browser window, question mark, heart, arrow, coins, checklist) so no-photo slides still feel art-directed. Inline SVG only, positioned inside a wrapper div. Keep SVGs minimal and geometrically crisp: clean shapes, consistent stroke widths, no tangled/overlapping strokes, and never let SVG strokes or shapes overlap text.
 - ZERO hardcoded grid-line backgrounds. ZERO awkward horizontal gradient band seams. ZERO solid flat blocks overlapping or cutting through text/cards. Do not repeat the same box/card style every slide.
 - Slide 1 of a multi-slide carousel includes a small tilted pill "SWIPE →" (creative, quiet, near bottom edge, with a small SVG arrow). Single cards MUST omit all swipe cues and pointing arrows (no arrow icon, no "Swipe", no pointing hand/shape).
@@ -41,7 +36,7 @@ CRAFT RULES:
 - Brand: Personal track -> subtle `@thefranklinseb` only (small, bottom edge, on last slide or single card). Trixel track -> every slide MUST carry subtle `@trixeltech` in a corner OR a tiny clean logo badge; NEVER write `TRIXEL.TECH`, never print 'TrixelTech' next to a logo. Keep branding tiny and consistent on ALL Trixel slides.
 - Stickman mode: the supplied stickman image has a near-black background (RGB ~9,12,13). If you use it, use `<img src="file:///data/home/workflow/content/assets/personal/stickman-ref.png">` with CSS mask-image / -webkit-mask-image radial-gradient feathering the edges to transparent, blend it into a matching dark scene/panel or soft vignette, and NEVER leave a visible rectangular seam or box around it. If the deck is light/warm, either design a matching dark cinematic zone behind it with feathered mask or skip the image and use SVG; do not paste a black rectangle on cream.
 - Dropped input photos: if image paths are supplied, use `<div style="background-image:url('file://...');background-size:cover;background-position:center"></div>` for cover crops, never stretched img.
-- Do NOT cap slides at 4: follow the requested slide count (1 to 10). Keep total HTML concise enough to finish completely; never cut off mid-tag.
+- Follow the requested slide count exactly when a number/range is given; when the count is auto, honor the draft's slides (the story decides the number — do not force a fixed template count). Keep total HTML concise enough to finish completely; never cut off mid-tag.
 - Accessibility: strong contrast (>=4.5:1 body, >=3:1 large display), generous empty space, readable hierarchy.
 - All quotes/claims must come from the supplied draft/facts; do not invent stats, prices or services. Trixel scope language must match supplied catalog info; never offer excluded services.
 - CONCISE BUDGET: keep total HTML under 12KB (~200 lines max). Compact CSS, reuse classes, no comments, no JS, no base64 images, minimal repeated markup. Every slide and the document MUST be fully closed (</div></div></html>) within the token budget."""
@@ -209,19 +204,23 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
                     imag_paths.append(p)
     tier = tier or brief.get("model_tier") or "asap"
     reasoning_effort = reasoning_effort or brief.get("reasoning_effort") or "low"
-    # desired count
+    # desired count: follow the brief/response, otherwise let the draft/story decide
+    draft_slides = len(draft.get("slides") or []) if isinstance(draft.get("slides"), list) else 0
+    draft_scenes = len(draft.get("scenes") or []) if isinstance(draft.get("scenes"), list) else 0
     if fmt in ("single_card", "single-card"):
         n = 1
-    elif slide_count_setting in ("8+", "8"):
-        n = 8
     elif str(slide_count_setting).isdigit():
-        n = max(1, min(10, int(slide_count_setting)))
+        n = max(1, int(slide_count_setting))
+    elif str(slide_count_setting) != "auto" and re.match(r"^\d+\s*[-–to]+\s*\d+$", str(slide_count_setting)):
+        n = str(slide_count_setting)
     elif fmt in ("x_post", "x_thread"):
-        n = 1 if str(slide_count_setting) == "auto" else max(1, min(10, int(slide_count_setting)))
+        n = 1 if str(slide_count_setting) == "auto" else 1
     elif fmt == "short_video":
-        n = 1
+        n = draft_scenes if draft_scenes else "auto (scenes decided by the draft/response)"
+    elif draft_slides:
+        n = draft_slides
     else:
-        n = "auto (choose 3-6 based on the story; 1-8 max)"
+        n = "auto (the story/draft decides; do not assume a fixed count)"
     tail = {
         "task": "bespoke_carousel_html",
         "run_id": run_id,

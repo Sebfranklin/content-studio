@@ -104,13 +104,20 @@ def captions(draft, track, brief=None):
     elif not sub and len(slides) > 1 and isinstance(slides[1], dict):
         sub = str(slides[1].get("headline", "")).strip()
     xt = (head + (" - " + sub if sub else ""))[:270]
-    # Tags follow the pillar, not just the track: a pure faith post is not a tech post.
-    pillar = (brief.get("pillar") or "").lower() if isinstance(brief, dict) else ""
-    if track == "personal":
-        tags = "#Faith #AI" if ("tech" in pillar or "ai" in pillar.replace("-", "_").split("_")) else "#Faith #ChristianLiving"
-    else:
-        tags = "#TrixelTech #WebDesign"
-    return {"x": xt, "tiktok": (head + " " + sub + " " + tags).strip()[:300]}
+    # Hashtags are dynamic from the brief/draft/response; no fixed tag set.
+    raw_tags = []
+    for src in (draft, brief if isinstance(brief, dict) else {}):
+        for key in ("hashtags", "tags"):
+            v = src.get(key)
+            if isinstance(v, str):
+                raw_tags = v.split()
+                break
+            if isinstance(v, list):
+                raw_tags = [str(x) for x in v]
+                break
+        if raw_tags: break
+    tags = " ".join((t if t.startswith("#") else "#" + t) for t in raw_tags if str(t).strip())
+    return {"x": xt, "tiktok": (head + " " + sub + (" " + tags if tags else "")).strip()[:300]}
 
 
 def log_once(rid, brief, draft, hooks, status):
@@ -266,6 +273,8 @@ def cmd_new(args):
         "image_brief": getattr(args, "image", "") or "",
         "image_model": getattr(args, "image_model", "") or "",
         "model": getattr(args, "model", "") or "",
+        "custom_style": getattr(args, "style", "") or "",
+        "ratio": getattr(args, "ratio", "") or "",
         "idea": idea[:2000],
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -618,6 +627,8 @@ def main():
     p.add_argument("--model", default="", help="explicit model id for this run; overrides config/models.yaml")
     p.add_argument("--image", default="", help='opt-in image brief, e.g. --image "warm photo of a phone on a table, morning light". Generates ONE image at render via Antigravity.')
     p.add_argument("--image-model", default="", help="Antigravity image model slug (overrides config/models.yaml)")
+    p.add_argument("--style", default="", help="free-form art direction/style/colour/font direction from the user")
+    p.add_argument("--ratio", default="", choices=["", "1:1", "4:5", "3:4", "9:16", "16:9", "5:4"], help="output ratio; empty = choose per format")
     p.set_defaults(fn=cmd_new)
 
     p = sub.add_parser("research")
