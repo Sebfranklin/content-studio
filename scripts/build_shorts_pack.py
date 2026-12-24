@@ -125,29 +125,38 @@ def _rgba(hex_colour, alpha):
     return f"rgba({int(h[0:2],16)},{int(h[2:4],16)},{int(h[4:6],16)},{alpha})"
 
 
+_COLOUR_ALIASES = {"background": "bg", "highlight": "accent", "text": "ink"}
+
+
+def _canon_palette(src):
+    pal = {}
+    for k in ("palette", "theme", "colors"):
+        if isinstance(src.get(k), dict):
+            for kk, vv in src[k].items():
+                pal[_COLOUR_ALIASES.get(kk, kk)] = vv
+    return pal
+
+
+def _canon_direct(src):
+    out = {}
+    for src_key in ("bg", "background", "accent", "accent_solid", "ink", "text", "highlight", "accent_hue"):
+        if src.get(src_key) not in (None, ""):
+            out[_COLOUR_ALIASES.get(src_key, src_key)] = src[src_key]
+    return out
+
+
 def _theme(brief, draft, track):
     """Resolve theme from the response/draft/brief; neutral defaults only if nothing supplied."""
-    colour_keys = ("bg", "background", "accent", "accent_solid", "ink", "text", "highlight", "accent_hue")
-    def palette_of(src):
-        pal = {}
-        for k in ("palette", "theme", "colors"):
-            if isinstance(src.get(k), dict): pal.update(src[k])
-        return pal
     theme = {}
     if isinstance(draft, dict):
-        theme.update(palette_of(draft))
-        for k in colour_keys:
-            if draft.get(k) not in (None, ""): theme[k] = draft[k]
+        theme.update(_canon_palette(draft))
+        theme.update(_canon_direct(draft))
     if isinstance(brief, dict):
-        bpal = palette_of(brief)
-        bdirect = {k: brief[k] for k in colour_keys if brief.get(k) not in (None, "")}
+        bpal = _canon_palette(brief)
+        bdirect = _canon_direct(brief)
         if bpal:
             # a brief palette replaces the generated draft palette as one unit
             theme = dict(bpal)
-        elif bdirect:
-            theme = dict(theme)
-        else:
-            bdirect = {}
         theme.update(bpal)
         theme.update(bdirect)
         # direct overrides invalidate stale dependent keys from the draft
@@ -157,9 +166,9 @@ def _theme(brief, draft, track):
         if "accent" in bdirect or "accent_solid" in bdirect or "accent_hue" in bdirect:
             if "accent_hue" not in bpal and "accent_hue" not in bdirect:
                 theme.pop("accent_hue", None)
-        if "bg" in bdirect or "background" in bpal or "bg" in bpal:
-            if "ink" not in bpal and "ink" not in bdirect and "text" not in bdirect:
-                theme.pop("ink", None); theme.pop("text", None)
+        if "bg" in bdirect or "bg" in bpal:
+            if "ink" not in bpal and "ink" not in bdirect:
+                theme.pop("ink", None)
     bg = _norm_hex(theme.get("bg") or theme.get("background"), "#0B0D12")
     accent = _norm_hex(theme.get("accent") or theme.get("highlight"), "#D9DDE3")
     accent_solid = _norm_hex(theme.get("accent_solid") or accent, accent)
@@ -184,6 +193,8 @@ def make_ops(track, brief, draft, scenes):
     fx_params = {"glow": 0.5, "count": pcount, "speed": 70}
     if hue is not None: fx_params["hue"] = hue
     ratio = brief.get("ratio") or draft.get("ratio") or "9:16"
+    if ratio not in design_html.RATIO_DIMS:
+        ratio = "9:16"
     try: fps = int(brief.get("fps") or draft.get("fps") or 30)
     except Exception: fps = 30
     if fps not in (24, 30): fps = 24 if fps < 27 else 30

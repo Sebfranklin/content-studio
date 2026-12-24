@@ -334,6 +334,22 @@ def test_caption_word_and_duration_caps_are_not_hardcoded():
     assert len(caps[0]["text"].split()) == 30, caps[0]["text"]
     assert caps[0]["end"] - caps[0]["start"] > 2.6, caps[0]
 
+def test_theme_alias_keys_override_draft_and_invalidate_ink():
+    draft = {"palette": {"bg": "#000000", "ink": "#ff00ff"}}
+    brief = {"background": "#ffffff"}
+    bg, accent, solid, hue, ink = build_shorts_pack._theme(brief, draft, "personal")
+    assert bg == "#ffffff", bg
+    assert ink == "#111111", ink  # stale draft ink cleared, contrast fallback used
+
+def test_invalid_ratio_normalized_in_make_ops():
+    draft = {"scenes": [{"visual": "v", "duration_s": 2.0}], "script": "hello there", "ratio": "4:3"}
+    brief = {"ratio": "4:3"}
+    sc = build_shorts_pack.split_scenes(draft, brief)
+    pack = build_shorts_pack.make_ops("personal", brief, draft, sc)
+    meta = next(o for o in pack["ops"] if o["op"] == "patch_meta")["patch"]
+    assert meta["ratio"] in build_shorts_pack.design_html.RATIO_DIMS, meta["ratio"]
+    assert not build_shorts_pack.validate_ops(pack)
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

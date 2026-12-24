@@ -65,7 +65,7 @@ Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each rem
 
 - For every format: `anti-ai-writing` and `ig-human`.
 - Hooks and covers: `viral-hooks`.
-- Carousels: `ig-carousel` (3:4 image-led design, numbered slides, handle on every slide, detailed image prompt for every slide) and `flyer-carousel` for the art-direction/storyboard gate.
+- Carousels: `ig-carousel` (image-led design at the ratio from the brief/draft, dynamic slide count from the story, subtle consistent handle when appropriate, detailed image prompt with anchors for every slide) and `flyer-carousel` for the art-direction/storyboard gate.
 - X only: `x-post-writer`. TikTok/video: `tiktok-post-writer`.
 - Design/HTML slides: `design-taste-frontend` + the `DESIGN_SYSTEM` in `scripts/design_html.py`.
 - Never write clipped fragments or taglines. Every slide, caption and post uses complete connected sentences that explain the thought and flow into the next line.
