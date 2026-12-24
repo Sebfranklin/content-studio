@@ -110,13 +110,24 @@ def _with_tags(body, tags, limit):
     if not tag_list:
         return body[:limit]
     # keep whole tags; only drop trailing whole tags if the tags alone exceed the limit
-    while tag_list and len(" ".join(tag_list)) >= limit:
+    while tag_list and len(" ".join(tag_list)) > limit:
         tag_list.pop()
     if not tag_list:
         return body[:limit]
     t = " ".join(tag_list)
     room = max(0, limit - len(t) - 1)
     return (body[:room].rstrip() + " " + t).strip()[:limit]
+
+
+def _truncate_caption(cap, limit):
+    """Trim a caption to limit while keeping trailing hashtags whole."""
+    cap = str(cap or "").strip()
+    if len(cap) <= limit:
+        return cap
+    m = re.search(r"((?:\s+#[^\s#]+)+)\s*$", cap)
+    if m:
+        return _with_tags(cap[:m.start()], m.group(1).strip(), limit)
+    return cap[:limit]
 
 
 def captions(draft, track, brief=None):
@@ -127,7 +138,7 @@ def captions(draft, track, brief=None):
         if tags and tags not in cap:
             cap = _with_tags(cap, tags, 280)
         else:
-            cap = cap[:280]
+            cap = _truncate_caption(cap, 280)
         return {"x": str(draft.get("hook", "")).strip()[:260],
                 "tiktok": cap}
     slides = draft.get("slides") or []

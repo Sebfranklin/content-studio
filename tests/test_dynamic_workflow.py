@@ -396,6 +396,18 @@ def test_image_prompt_caption_band_clamped_and_tags_never_cut():
     for tok in out.split():
         if tok.startswith("#"): assert tok in tags.split(), tok
 
+def test_inline_long_caption_keeps_whole_tags_and_exact_limit_tags():
+    body = "word " * 80
+    cap = (body + "#InlineOne #InlineTwo").strip()
+    d = {"format": "short_video", "hook": "H", "caption": cap}
+    out = studio.captions(d, "personal", {})["tiktok"]
+    assert len(out) <= 280 and out.endswith("#InlineOne #InlineTwo"), (len(out), out[-40:])
+    exact = " ".join(f"#T{i}" for i in range(4))
+    # choose a limit exactly equal to the joined tags length
+    lim = len(exact)
+    out2 = studio._with_tags("body", exact, lim)
+    assert out2 == exact, out2
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"
