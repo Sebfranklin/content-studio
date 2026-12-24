@@ -75,7 +75,7 @@ Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each rem
 
 - Write image prompts BEFORE rendering, one per slide, and hand them to Franklin first so he can generate while the slide HTML is built.
 - Every prompt states the ratio (4:5, 1080x1350), one consistent visual world across the deck, photoreal/editorial style, "no text, no logos", and where the empty negative space sits for the headline (e.g. "empty dark space across the left two-thirds").
-- Slide HTML is 1080x1350 per `.slide`, deep ink/amber palette for tech, Bebas Neue headlines, Source Serif for the pull quote, Work Sans body, one giant stat number per point, alternating left/right compositions, `@thefranklinseb` + `NN / 07` on every slide.
+- Slide HTML canvas and ratio follow the brief/draft (for example 1080x1350 at 4:5 or 1080x1440 at 3:4), with fresh art direction per subject: choose palette, fonts, composition and whether to use numbers per slide from the topic and brief. Never force ink/amber, Bebas Neue, a stat on every slide or a fixed `NN / 07` counter; carry branding subtly and vary composition across slides.
 - Put generated images in `runs/<id>/input/x-01.jpg` ... and reference them as full-bleed `.photo` background layers with a `.veil` for text contrast.
 - Render with `studio.py render RUN_ID --ratio 4:5 --external-design runs/<id>/x-carousel.html`; layout QA must pass all slides before delivery.
 - Delivery pack: export high-quality JPEGs named in order (`AI-5-Things-01-Cover.jpg`), zip them as `AI-5-Things-Carousel-TheFranklinSeb.zip`, put them on one here.now page with a single download button and a preview grid, then verify page + zip return 200. Never hand over loose files one by one.

@@ -61,9 +61,9 @@ def test_shorts_pack_dynamic_scenes_theme_overlays():
     assert not build_shorts_pack.validate_ops(pack)
 
 def test_default_theme_is_neutral_and_brief_wins():
-    bg, accent, solid, hue = build_shorts_pack._theme({}, {}, "personal")
+    bg, accent, solid, hue, ink = build_shorts_pack._theme({}, {}, "personal")
     assert bg == "#0B0D12" and hue is None, (bg, accent, solid, hue)
-    bg2, _, _, hue2 = build_shorts_pack._theme({"palette": {"bg": "#112233", "accent": "#ff0000"}}, {"palette": {"bg": "#445566", "accent": "#00ff00"}}, "personal")
+    bg2, _, _, hue2, ink2 = build_shorts_pack._theme({"palette": {"bg": "#112233", "accent": "#ff0000"}}, {"palette": {"bg": "#445566", "accent": "#00ff00"}}, "personal")
     assert bg2 == "#112233" and hue2 == 0, (bg2, hue2)
 
 def test_validate_ops_rejects_bad_numbers_without_crashing():
@@ -127,6 +127,17 @@ def test_range_count_scales_budget():
         assert captured["tail"]["html_budget_kb"] > 12, captured["tail"].get("html_budget_kb")
     finally:
         design_html.writer.call_sail = orig; shutil.rmtree(rdir, ignore_errors=True)
+
+def test_theme_ink_and_caption_colours_follow_light_palette():
+    draft = {"scenes": [{"visual": "v", "duration_s": 2.0}], "script": "hello there"}
+    brief = {"palette": {"bg": "#F5F0E6", "accent": "#2255AA", "ink": "#222222"}}
+    sc = build_shorts_pack.split_scenes(draft, brief)
+    pack = build_shorts_pack.make_ops("personal", brief, draft, sc)
+    ops = {o["op"]: o for o in pack["ops"]}
+    track = next(o["track"] for o in pack["ops"] if o["op"] == "add_track")
+    assert track["card"]["textColor"] == "#222222"
+    assert ops["set_captions"]["style"]["color"] == "#222222"
+    assert "245,240,230" in ops["set_captions"]["style"]["bg"]
 
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}

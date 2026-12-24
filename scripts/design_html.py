@@ -209,6 +209,8 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
     draft_scenes = len(draft.get("scenes") or []) if isinstance(draft.get("scenes"), list) else 0
     if fmt in ("single_card", "single-card"):
         n = 1
+    elif str(slide_count_setting).strip() in ("8+", "8"):
+        n = 8 if str(slide_count_setting).strip() == "8" else "8+ (at least 8; story decides extra if needed)"
     elif str(slide_count_setting).isdigit():
         n = max(1, int(slide_count_setting))
     elif str(slide_count_setting) != "auto" and re.match(r"^\d+\s*[-–to]+\s*\d+$", str(slide_count_setting)):

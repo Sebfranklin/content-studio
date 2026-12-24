@@ -104,6 +104,20 @@ def _hue_from_hex(h):
         return None
 
 
+def _luminance(hex_colour):
+    try:
+        h = _norm_hex(hex_colour, "#0B0D12").lstrip("#")
+        r, g, b = [int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4)]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    except Exception:
+        return 0.1
+
+
+def _rgba(hex_colour, alpha):
+    h = _norm_hex(hex_colour, "#0B0D12").lstrip("#")
+    return f"rgba({int(h[0:2],16)},{int(h[2:4],16)},{int(h[4:6],16)},{alpha})"
+
+
 def _theme(brief, draft, track):
     """Resolve theme from the response/draft/brief; neutral defaults only if nothing supplied."""
     sources = [s for s in (draft, brief) if isinstance(s, dict)]  # brief/user response wins over generated draft
@@ -112,25 +126,27 @@ def _theme(brief, draft, track):
         for key in ("palette", "theme", "colors"):
             if isinstance(source.get(key), dict):
                 theme.update(source[key])
-        for key in ("bg", "background", "accent", "accent_solid", "ink", "highlight", "accent_hue"):
+        for key in ("bg", "background", "accent", "accent_solid", "ink", "text", "highlight", "accent_hue"):
             if source.get(key) not in (None, ""):
                 theme[key] = source[key]
     bg = _norm_hex(theme.get("bg") or theme.get("background"), "#0B0D12")
     accent = _norm_hex(theme.get("accent") or theme.get("highlight"), "#D9DDE3")
     accent_solid = _norm_hex(theme.get("accent_solid") or accent, accent)
+    contrast_ink = "#111111" if _luminance(bg) > 0.6 else "#FFFFFF"
+    ink = _norm_hex(theme.get("ink") or theme.get("text"), contrast_ink)
     hue = theme.get("accent_hue")
     if hue not in (None, ""):
         try: hue = int(float(hue)) % 360
         except Exception: hue = None
     else:
         hue = _hue_from_hex(accent_solid)
-    return bg, accent, accent_solid, hue
+    return bg, accent, accent_solid, hue, ink
 
 
 def make_ops(track, brief, draft, scenes):
     brief = brief if isinstance(brief, dict) else {}
     draft = draft if isinstance(draft, dict) else {}
-    bg, accent, accent_solid, hue = _theme(brief, draft, track)
+    bg, accent, accent_solid, hue, ink = _theme(brief, draft, track)
     fx_id = "sceneAtmosphere"
     try: pcount = max(1, min(200, int(brief.get("particle_count") or draft.get("particle_count") or 28)))
     except Exception: pcount = 28
@@ -159,7 +175,7 @@ def make_ops(track, brief, draft, scenes):
               "transition": {"type": trans_seq[(i - 1) % len(trans_seq)], "sec": 0.28},
               "fx": [{"id": fx_id, "params": fx_params}],
               "card": {"headline": "", "subtext": "", "badge": "", "bg1": bg, "bg2": bg, "accent": accent_solid,
-                       "textColor": "#FFFFFF", "layout": "visual"}}
+                       "textColor": ink, "layout": "visual"}}
         ops.append({"op": "add_track", "index": i - 1, "track": tr})
         t += s["duration"]
     # captions from script split into short lines
@@ -182,7 +198,7 @@ def make_ops(track, brief, draft, scenes):
     try: cap_size = int(brief.get("caption_size") or draft.get("caption_size") or 40)
     except Exception: cap_size = 40
     cap_style = {"preset": "classic", "font": cap_font, "size": cap_size, "y": 0.78,
-                 "color": "#FFFFFF", "highlight": accent, "bg": "rgba(11,16,32,0.72)", "anim": "pop"}
+                 "color": ink, "highlight": accent, "bg": _rgba(bg, 0.72), "anim": "pop"}
     for src in (draft, brief):
         cs = src.get("caption_style") if isinstance(src, dict) else None
         if isinstance(cs, dict): cap_style.update(cs)
