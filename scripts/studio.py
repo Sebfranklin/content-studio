@@ -428,7 +428,9 @@ def set_stage(rdir, stage, **extra):
 
 def resolve_render_ratio(arg_ratio, brief, draft):
     fmt = str((draft or {}).get("format", (brief or {}).get("format", "single_card"))).lower()
-    return arg_ratio or (brief or {}).get("ratio") or (draft or {}).get("ratio") or ("9:16" if fmt == "short_video" else "1:1")
+    default = "9:16" if fmt == "short_video" else "1:1"
+    ratio = arg_ratio or (brief or {}).get("ratio") or (draft or {}).get("ratio") or default
+    return ratio if ratio in design_html.RATIO_DIMS else default
 
 
 def cmd_render(args):

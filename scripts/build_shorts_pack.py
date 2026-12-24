@@ -354,8 +354,8 @@ def validate_ops(pack):
                 try: oy = float(it.get("y", 0))
                 except (TypeError, ValueError):
                     errs.append("overlay y must be a number"); continue
-                if it.get("kind") == "pill" and not (0.02 <= oy <= 0.25):
-                    errs.append("pill overlay y out of top safe zone")
+                if not (0.0 <= oy <= 1.0):
+                    errs.append("overlay y out of frame bounds")
                 if abs(oy - cap_y) < 0.14:
                     errs.append("overlay enters caption clearance")
     return errs
@@ -385,8 +385,12 @@ def main():
         print(json.dumps({"ok": False, "error": "04_draft.json missing"})); return 1
     draft = wrap.get("draft", wrap)
     brief = read_json(os.path.join(rdir, "brief.json")) or read_json(os.path.join(ROOT, "state", "brief.json"), {}) or {}
+    brief = dict(brief) if isinstance(brief, dict) else {}
     if a.ratio:
-        brief = dict(brief); brief["ratio"] = a.ratio
+        brief["ratio"] = a.ratio
+    if brief.get("ratio") not in design_html.RATIO_DIMS:
+        # normalize once so pack, image prompts and result agree with make_ops
+        brief["ratio"] = a.ratio if a.ratio in design_html.RATIO_DIMS else (draft.get("ratio") if draft.get("ratio") in design_html.RATIO_DIMS else "9:16")
     track = brief.get("track") or draft.get("track") or "personal"
     scenes = split_scenes(draft, brief)
     pack = make_ops(track, brief, draft, scenes)

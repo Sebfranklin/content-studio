@@ -350,6 +350,32 @@ def test_invalid_ratio_normalized_in_make_ops():
     assert meta["ratio"] in build_shorts_pack.design_html.RATIO_DIMS, meta["ratio"]
     assert not build_shorts_pack.validate_ops(pack)
 
+def test_resolve_render_ratio_normalizes_invalid_and_prompts_use_it():
+    assert studio.resolve_render_ratio("4:3", {}, {"format": "short_video"}) == "9:16"
+    assert studio.resolve_render_ratio("", {"ratio": "4:3"}, {"format": "carousel"}) == "1:1"
+    rid = "__test_badratio_" + str(os.getpid()); rdir = os.path.join(ROOT, "runs", rid); os.makedirs(rdir, exist_ok=True)
+    try:
+        draft = {"format": "short_video", "hook": "Hook", "script": "One short line.", "visual_mode": "ai_art_prompt",
+                 "scenes": [{"visual": "room", "duration_s": 2.0}]}
+        brief = {"track": "personal", "format": "short_video", "ratio": "4:3", "visual": "ai_art_prompt"}
+        json.dump({"draft": draft}, open(os.path.join(rdir, "04_draft.json"), "w"))
+        json.dump(brief, open(os.path.join(rdir, "brief.json"), "w"))
+        import subprocess
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "build_shorts_pack.py"), "--run-id", rid], capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert json.loads(r.stdout)["ratio"] == "9:16"
+        assert "Scene 01 (9:16" in open(os.path.join(rdir, "shorts", "image_prompts.txt")).read()
+    finally:
+        shutil.rmtree(rdir, ignore_errors=True)
+
+def test_pill_overlay_not_forced_to_top_zone():
+    pack = {"ops": [
+        {"op": "set_captions", "style": {"y": 0.78}, "items": []},
+        {"op": "set_overlays", "items": [{"kind": "pill", "y": 0.4}, {"kind": "pill", "y": 1.2}]}]}
+    errs = build_shorts_pack.validate_ops(pack)
+    assert not any("0.4" in e or "top safe" in e for e in errs), errs
+    assert any("out of frame" in e for e in errs), errs
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"
