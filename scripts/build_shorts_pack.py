@@ -38,19 +38,23 @@ def write_json(p, d):
 
 def fx_code(track):
     # Theme comes from params (brief/draft), never a fixed amber/blue palette.
-    return ("const hue=params.hue===undefined?210:params.hue;"
+    return ("const hasHue=params.hue!==undefined&&params.hue!==null;"
+            "const hue=hasHue?params.hue:0, sat=hasHue?55:0;"
             "const g=ctx.createRadialGradient(width*.5,height*.38,20,width*.5,height*.38,width*.72);"
-            "const a=(.10+.06*Math.sin(t*2.2))*params.glow;g.addColorStop(0,`hsla(${hue},55%,62%,${a})`);"
-            "g.addColorStop(1,`hsla(${hue},55%,62%,0)`);ctx.fillStyle=g;ctx.fillRect(0,0,width,height);"
+            "const a=(.10+.06*Math.sin(t*2.2))*params.glow;g.addColorStop(0,`hsla(${hue},${sat}%,62%,${a})`);"
+            "g.addColorStop(1,`hsla(${hue},${sat}%,62%,0)`);ctx.fillStyle=g;ctx.fillRect(0,0,width,height);"
             "for(let i=0;i<params.count;i++){const x=(rand()*width+Math.sin(t*1.7+i)*24+width)%width;"
             "const y=((rand()*height-t*params.speed*(.55+rand()*.6))%height+height)%height;"
             "const al=(.16+.26*rand())*(.72+.28*Math.sin(t*2+i));"
-            "ctx.fillStyle=`hsla(${hue},55%,66%,${al})`;ctx.beginPath();ctx.arc(x,y,1.2+rand()*2.6,0,6.283);ctx.fill();}")
+            "ctx.fillStyle=`hsla(${hue},${sat}%,66%,${al})`;ctx.beginPath();ctx.arc(x,y,1.2+rand()*2.6,0,6.283);ctx.fill();}")
 
 
 def split_scenes(draft, brief):
     scenes = draft.get("scenes")
     out = []
+    max_scene = 12.0
+    try: max_scene = max(1.0, float((brief or {}).get("max_scene_sec") or (draft or {}).get("max_scene_sec") or 12.0))
+    except Exception: max_scene = 12.0
     if isinstance(scenes, list) and scenes:
         for i, s in enumerate(scenes, 1):
             if isinstance(s, dict):
@@ -65,48 +69,82 @@ def split_scenes(draft, brief):
         parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", script) if p.strip()] or ["Short video"]
         for i, p in enumerate(parts, 1):
             words = p.split()
-            dur = max(0.8, len(words) / 2.6)
-            out.append({"n": i, "visual": "", "on_screen": "", "duration": round(dur, 2)})
+            dur = max(0.8, min(max_scene, len(words) / 2.6))
+            out.append({"n": i, "visual": p[:120], "on_screen": " ".join(words[:5]), "duration": round(dur, 2)})
     # durations are dynamic: honor supplied timing, estimate only missing ones; no hard scene cap
     for s in out:
         if s.get("duration") is None:
             words = len((s.get("on_screen") or s.get("visual") or "").split()) or 6
-            s["duration"] = round(max(0.8, min(20.0, words / 2.6)), 2)
-        s["duration"] = round(max(0.4, float(s["duration"])), 2)
+            s["duration"] = round(max(0.8, min(max_scene, words / 2.6)), 2)
+        s["duration"] = round(max(0.4, min(max_scene, float(s["duration"]))), 2)
     return out
+
+
+def _norm_hex(val, default):
+    v = str(val or "").strip()
+    if re.match(r"^#[0-9a-fA-F]{6}$", v): return v
+    if re.match(r"^#[0-9a-fA-F]{3}$", v): return "#" + "".join(c * 2 for c in v[1:])
+    return default
+
+
+def _hue_from_hex(h):
+    try:
+        h = _norm_hex(h, "").lstrip("#")
+        if len(h) != 6: return None
+        r, g, b = [int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4)]
+        mx, mn = max(r, g, b), min(r, g, b)
+        if mx == mn or (mx - mn) < 0.12: return None
+        d = mx - mn
+        if mx == r: hh = ((g - b) / d) % 6
+        elif mx == g: hh = (b - r) / d + 2
+        else: hh = (r - g) / d + 4
+        return int(round(hh * 60)) % 360
+    except Exception:
+        return None
 
 
 def _theme(brief, draft, track):
     """Resolve theme from the response/draft/brief; neutral defaults only if nothing supplied."""
+    sources = [s for s in (draft, brief) if isinstance(s, dict)]  # brief/user response wins over generated draft
     theme = {}
-    for source in (draft, brief):
+    for source in sources:
         for key in ("palette", "theme", "colors"):
             if isinstance(source.get(key), dict):
                 theme.update(source[key])
         for key in ("bg", "background", "accent", "accent_solid", "ink", "highlight", "accent_hue"):
             if source.get(key) not in (None, ""):
                 theme[key] = source[key]
-    bg = theme.get("bg") or theme.get("background") or "#0B0D12"
-    accent = theme.get("accent") or theme.get("highlight") or "#D9DDE3"
-    accent_solid = theme.get("accent_solid") or accent
-    hue = theme.get("accent_hue", 210)
-    try: hue = int(float(hue))
-    except Exception: hue = 210
+    bg = _norm_hex(theme.get("bg") or theme.get("background"), "#0B0D12")
+    accent = _norm_hex(theme.get("accent") or theme.get("highlight"), "#D9DDE3")
+    accent_solid = _norm_hex(theme.get("accent_solid") or accent, accent)
+    hue = theme.get("accent_hue")
+    if hue not in (None, ""):
+        try: hue = int(float(hue)) % 360
+        except Exception: hue = None
+    else:
+        hue = _hue_from_hex(accent_solid)
     return bg, accent, accent_solid, hue
 
 
 def make_ops(track, brief, draft, scenes):
+    brief = brief if isinstance(brief, dict) else {}
+    draft = draft if isinstance(draft, dict) else {}
     bg, accent, accent_solid, hue = _theme(brief, draft, track)
     fx_id = "sceneAtmosphere"
-    fx_params = {"glow": 0.5, "count": int(brief.get("particle_count", draft.get("particle_count", 28)) or 28), "speed": 70, "hue": hue}
+    try: pcount = max(1, min(200, int(brief.get("particle_count") or draft.get("particle_count") or 28)))
+    except Exception: pcount = 28
+    fx_params = {"glow": 0.5, "count": pcount, "speed": 70}
+    if hue is not None: fx_params["hue"] = hue
     ratio = brief.get("ratio") or draft.get("ratio") or "9:16"
-    fps = int(brief.get("fps") or draft.get("fps") or 30)
+    try: fps = int(brief.get("fps") or draft.get("fps") or 30)
+    except Exception: fps = 30
     res = brief.get("res") or draft.get("res") or "1080p"
     ops = [{"op": "patch_meta", "patch": {"title": (draft.get("hook") or draft.get("format") or "Short")[:80],
                                           "ratio": ratio, "fps": fps, "res": res, "bg": bg, "fill": True}},
            {"op": "upsert_custom_fx", "id": fx_id, "def": {"params": fx_params, "code": fx_code(track)}}]
     trans_seq = brief.get("transitions") or draft.get("transitions") or ["slideLeft", "zoom", "wipeUp", "flash", "fade", "cut"]
-    anim_seq = draft.get("anims") or brief.get("anims") or [
+    trans_seq = [t for t in trans_seq if t in TRANSITIONS] or ["cut"]
+    anim_seq = brief.get("anims") or draft.get("anims") or [
         {"from": {"scale": 0.94, "x": -34, "y": 14, "rot": -1.5, "opacity": 0.72}, "to": {"scale": 1.08, "x": 10, "y": -8, "rot": 0.4, "opacity": 1}},
         {"from": {"scale": 1.06, "x": 28, "y": -12, "rot": 1.2, "opacity": 0.8}, "to": {"scale": 1.14, "x": -8, "y": 6, "rot": -0.3, "opacity": 1}},
         {"from": {"scale": 0.9, "x": 0, "y": 36, "rot": 0, "opacity": 0.65}, "to": {"scale": 1.1, "x": 0, "y": -10, "rot": 0.2, "opacity": 1}},
@@ -126,24 +164,31 @@ def make_ops(track, brief, draft, scenes):
     # captions from script split into short lines
     script = str(draft.get("script", "")).strip() or str(draft.get("hook", "")).strip() or "Short video"
     words = script.split()
-    chunk_n = max(1, int(brief.get("caption_words", draft.get("caption_words", 4)) or 4))
+    try: chunk_n = max(1, min(12, int(brief.get("caption_words") or draft.get("caption_words") or 4)))
+    except Exception: chunk_n = 4
     chunks = [" ".join(words[i:i + chunk_n]) for i in range(0, len(words), chunk_n)] or ["Short video"]
     rate = max(1.8, min(3.2, len(words) / max(total_dur(scenes), 1)))
     cap_items, cur = [], 0.0
+    cap_total = total_dur(scenes)
     for i, ch in enumerate(chunks, 1):
-        dur = max(0.7, min(2.6, len(ch.split()) / rate))
-        if cur >= total_dur(scenes) - 0.2:
+        if cur >= cap_total - 0.05:
             break
-        dur = min(dur, max(0.5, total_dur(scenes) - cur))
+        dur = max(0.7, min(2.6, len(ch.split()) / rate))
+        dur = min(dur, max(0.05, cap_total - cur))
         cap_items.append({"id": f"c{i}", "text": ch, "start": round(cur, 2), "end": round(cur + dur, 2)})
         cur += dur
-    ops.append({"op": "set_captions", "style": {"preset": "classic", "font": "DM Sans", "size": 40, "y": 0.78,
-                                                 "color": "#FFFFFF", "highlight": accent, "bg": "rgba(11,16,32,0.72)", "anim": "pop"},
-                "items": cap_items})
+    cap_style = {"preset": "classic", "font": "DM Sans", "size": 40, "y": 0.78,
+                 "color": "#FFFFFF", "highlight": accent, "bg": "rgba(11,16,32,0.72)", "anim": "pop"}
+    for src in (brief, draft):
+        cs = src.get("caption_style") if isinstance(src, dict) else None
+        if isinstance(cs, dict): cap_style.update(cs)
+    try: cap_style["y"] = max(0.5, min(0.92, float(cap_style.get("y", 0.78))))
+    except Exception: cap_style["y"] = 0.78
+    ops.append({"op": "set_captions", "style": cap_style, "items": cap_items})
     # Overlays are opt-in from the response/draft only; default is captions only.
     overlay_items = brief.get("overlays") or draft.get("overlays") or []
     ops.append({"op": "set_overlays", "items": overlay_items})
-    return {"summary": f"Shorts-only 9:16 pack for {track}; scene_01..scene_{len(scenes):02d} ids are placeholder assets for Videen import.", "ops": ops}
+    return {"summary": f"Shorts-only {ratio} pack for {track}; scene_01..scene_{len(scenes):02d} ids are placeholder assets for Videen import.", "ops": ops}
 
 
 def total_dur(scenes):
@@ -188,8 +233,9 @@ def validate_ops(pack):
             if (tr.get("transition") or {}).get("type") not in TRANSITIONS:
                 errs.append(f"{tr.get('id')} transition invalid")
         if op.get("op") == "set_captions":
-            if (op.get("style") or {}).get("y") != 0.78:
-                errs.append("captions y must be 0.78")
+            cy = (op.get("style") or {}).get("y", 0.78)
+            if not (0.5 <= float(cy) <= 0.92):
+                errs.append("captions y out of safe range")
         if op.get("op") == "set_overlays":
             for it in op.get("items", []):
                 if it.get("kind") == "pill" and not (0.02 <= float(it.get("y", 0)) <= 0.25):

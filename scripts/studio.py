@@ -423,6 +423,7 @@ def cmd_render(args):
             return fail("QA has not passed; run studio.py draft again first", 2)
         return fail("QA is stale or failing for the current draft; run studio.py draft again first"
                     + ((" (" + errs[:160] + ")") if errs else ""), 2)
+    ratio = args.ratio or brief.get("ratio") or "1:1"
     set_stage(rdir, "render_started", preview=preview)
     # External design lane: a hand-written design.html from the chat model is used
     # as-is; render_carousel still enforces its QA and the PNG checks.
@@ -443,10 +444,10 @@ def cmd_render(args):
                     _fp = os.path.join(_idir, _fn)
                     if os.path.isfile(_fp):
                         img_inputs.append([_fn, os.path.getmtime(_fp)])
-            _sig = _h.sha256(json.dumps({"brief": brief, "draft": draft, "ratio": getattr(args, "ratio", "1:1"),
+            _sig = _h.sha256(json.dumps({"brief": brief, "draft": draft, "ratio": ratio,
                                          "note": "", "images": img_inputs}, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
             write_json(os.path.join(rdir, "design_meta.json"),
-                       {"run_id": args.run_id, "signature": _sig, "ratio": getattr(args, "ratio", "1:1"),
+                       {"run_id": args.run_id, "signature": _sig, "ratio": ratio,
                         "external": True, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
             set_stage(rdir, "external_design", path=src)
         except Exception as _e:
@@ -479,15 +480,15 @@ def cmd_render(args):
                     _fp = os.path.join(_idir2, _fn)
                     if os.path.isfile(_fp):
                         _imgs.append([_fn, os.path.getmtime(_fp)])
-            _sig2 = _h2.sha256(json.dumps({"brief": brief, "draft": draft, "ratio": getattr(args, "ratio", "1:1"),
+            _sig2 = _h2.sha256(json.dumps({"brief": brief, "draft": draft, "ratio": ratio,
                                            "note": "", "images": _imgs}, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
             write_json(os.path.join(rdir, "design_meta.json"),
-                       {"run_id": args.run_id, "signature": _sig2, "ratio": getattr(args, "ratio", "1:1"),
+                       {"run_id": args.run_id, "signature": _sig2, "ratio": ratio,
                         "external": True, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
         except Exception:
             pass
     if fmt in ("carousel", "single_card", "carousel_1x1"):
-        rc, res = run_script("render_carousel.py", ["--run-id", args.run_id, "--ratio", args.ratio], 900)
+        rc, res = run_script("render_carousel.py", ["--run-id", args.run_id, "--ratio", ratio], 900)
         files = [o["png"] for o in (res.get("outputs") or []) if os.path.isfile(o.get("png", ""))]
         failures = res.get("failures") or []
         if not res.get("ok") and not files:
@@ -507,7 +508,7 @@ def cmd_render(args):
         tweets = draft.get("tweets") or [draft.get("hook", "")]
         # One run can produce both: if a design exists, render its slides too.
         if os.path.isfile(os.path.join(rdir, "design.html")) or brief.get("slides"):
-            rc, res = run_script("render_carousel.py", ["--run-id", args.run_id, "--ratio", args.ratio], 900)
+            rc, res = run_script("render_carousel.py", ["--run-id", args.run_id, "--ratio", ratio], 900)
             files = [o["png"] for o in (res.get("outputs") or []) if os.path.isfile(o.get("png", ""))]
             failures = res.get("failures") or []
             if not res.get("ok") and not files:
@@ -628,7 +629,7 @@ def main():
     p.add_argument("--image", default="", help='opt-in image brief, e.g. --image "warm photo of a phone on a table, morning light". Generates ONE image at render via Antigravity.')
     p.add_argument("--image-model", default="", help="Antigravity image model slug (overrides config/models.yaml)")
     p.add_argument("--style", default="", help="free-form art direction/style/colour/font direction from the user")
-    p.add_argument("--ratio", default="", choices=["", "1:1", "4:5", "3:4", "9:16", "16:9", "5:4"], help="output ratio; empty = choose per format")
+    p.add_argument("--ratio", default="", choices=["", "1:1", "4:5", "3:4"], help="output ratio; empty = use brief ratio or 1:1")
     p.set_defaults(fn=cmd_new)
 
     p = sub.add_parser("research")
@@ -652,7 +653,7 @@ def main():
 
     p = sub.add_parser("render")
     p.add_argument("run_id")
-    p.add_argument("--ratio", default="1:1", choices=["1:1", "4:5", "3:4"])
+    p.add_argument("--ratio", default="", choices=["", "1:1", "4:5", "3:4"], help="empty = use brief ratio or 1:1")
     p.add_argument("--preview", action="store_true", help="render without logging approved")
     p.add_argument("--external-design", default="", help="path to a hand-written design.html; skips Sail")
     p.set_defaults(fn=cmd_render)

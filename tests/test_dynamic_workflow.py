@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Tests that the content studio follows the brief/draft instead of fixed counts, palettes or overlays.
+Run: python3 tests/test_dynamic_workflow.py
+Exit 0 all pass, 1 failure.
+"""
+import json, os, shutil, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import writer, design_html, build_shorts_pack, studio
+
+def test_writer_prompts_are_dynamic():
+    ci = writer.draft_instructions("carousel", "auto")
+    assert "5 to 8" not in ci and "dark_amber" not in ci and "empty top third" not in ci
+    assert "ANIMATION ANCHORS" in ci and "dynamically" in ci
+    assert "4 to 6" not in writer.draft_instructions("x_thread", "auto")
+
+def test_design_system_has_no_house_palette_or_cap():
+    for bad in ("Bebas Neue", "Work Sans", "sharp red/amber", "Royal Blue", "1 to 10"):
+        assert bad not in design_html.DESIGN_SYSTEM, bad
+
+def test_design_count_follows_brief_and_draft():
+    captured = {}
+    def fake_call(system, user, **kw):
+        captured["tail"] = json.loads(user)
+        n = captured["tail"].get("slide_count")
+        n = n if isinstance(n, int) else 3
+        slides = "".join(f'<div class="slide" id="s{i}" data-name="s{i}" style="width:1080px;height:1350px"><p>{i}</p></div>' for i in range(1, n + 1))
+        return ("<!doctype html><html><body>" + slides + "</body></html>", {"model": "test", "tier": "asap"})
+    orig = design_html.writer.call_sail
+    design_html.writer.call_sail = fake_call
+    rid = "__test_dynamic_" + str(os.getpid())
+    rdir = os.path.join(design_html.ROOT, "runs", rid)
+    os.makedirs(rdir, exist_ok=True)
+    try:
+        brief = {"track": "personal", "format": "carousel", "slide_count": "auto", "color_mood": "auto", "visual": "pure_html", "idea": "test", "custom_style": "teal"}
+        draft = {"slides": [{"headline": "x"}] * 6}
+        json.dump(brief, open(os.path.join(rdir, "brief.json"), "w"))
+        json.dump({"draft": draft}, open(os.path.join(rdir, "04_draft.json"), "w"))
+        design_html.generate_design(rid, "4:5", "", True)
+        assert captured["tail"]["slide_count"] == 6
+        brief["slide_count"] = "12"
+        json.dump(brief, open(os.path.join(rdir, "brief.json"), "w"))
+        design_html.generate_design(rid, "4:5", "", True)
+        assert captured["tail"]["slide_count"] == 12
+        assert captured["tail"]["custom_style"] == "teal"
+    finally:
+        design_html.writer.call_sail = orig
+        shutil.rmtree(rdir, ignore_errors=True)
+
+def test_shorts_pack_dynamic_scenes_theme_overlays():
+    draft = {"scenes": [{"visual": "v", "duration_s": 1.5} for _ in range(11)],
+             "script": "word " * 60, "hashtags": ["#Dynamic"]}
+    brief = {"palette": {"bg": "#102030", "accent": "#44ccaa", "accent_hue": 160}}
+    sc = build_shorts_pack.split_scenes(draft, brief)
+    assert len(sc) == 11
+    pack = build_shorts_pack.make_ops("personal", brief, draft, sc)
+    ops = {o["op"]: o for o in pack["ops"]}
+    assert ops["patch_meta"]["patch"]["bg"] == "#102030"
+    assert ops["set_overlays"]["items"] == []
+    assert not build_shorts_pack.validate_ops(pack)
+
+def test_default_theme_is_neutral_and_brief_wins():
+    bg, accent, solid, hue = build_shorts_pack._theme({}, {}, "personal")
+    assert bg == "#0B0D12" and hue is None, (bg, accent, solid, hue)
+    bg2, _, _, hue2 = build_shorts_pack._theme({"palette": {"bg": "#112233", "accent": "#ff0000"}}, {"palette": {"bg": "#445566", "accent": "#00ff00"}}, "personal")
+    assert bg2 == "#112233" and hue2 == 0, (bg2, hue2)
+
+def test_captions_hashtags_dynamic():
+    d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
+    assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"
+    assert studio.captions(d, "personal", {"hashtags": ["#Custom"]})["tiktok"].endswith("#Custom")
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    for fn in fns:
+        fn(); print("PASS", fn.__name__)
+    print("ALL", len(fns), "TESTS PASS")
