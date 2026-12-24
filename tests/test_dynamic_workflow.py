@@ -408,6 +408,18 @@ def test_inline_long_caption_keeps_whole_tags_and_exact_limit_tags():
     out2 = studio._with_tags("body", exact, lim)
     assert out2 == exact, out2
 
+def test_brief_tags_do_not_cut_inline_trailing_tags():
+    body = "word " * 56
+    cap = (body + "#InlineOne #InlineTwo").strip()
+    d = {"format": "short_video", "hook": "H", "caption": cap}
+    out = studio.captions(d, "personal", {"hashtags": ["#BriefTag"]})["tiktok"]
+    assert len(out) <= 280
+    # either both inline tags survive or whole tags are dropped, never a partial "#Inli"
+    for tok in out.split():
+        if tok.startswith("#"):
+            assert tok in {"#InlineOne", "#InlineTwo", "#BriefTag"}, tok
+    assert out.endswith("#BriefTag"), out[-60:]
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

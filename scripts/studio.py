@@ -136,7 +136,13 @@ def captions(draft, track, brief=None):
     if fmt == "short_video":
         cap = str(draft.get("caption", "")).strip()
         if tags and tags not in cap:
-            cap = _with_tags(cap, tags, 280)
+            m = re.search(r"((?:\s+#[^\s#]+)+)\s*$", cap)
+            if m:
+                inline_tags = m.group(1).strip()
+                combined = (inline_tags + " " + tags).strip()
+                cap = _with_tags(cap[:m.start()], combined, 280)
+            else:
+                cap = _with_tags(cap, tags, 280)
         else:
             cap = _truncate_caption(cap, 280)
         return {"x": str(draft.get("hook", "")).strip()[:260],
