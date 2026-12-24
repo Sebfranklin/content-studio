@@ -139,6 +139,26 @@ def test_theme_ink_and_caption_colours_follow_light_palette():
     assert ops["set_captions"]["style"]["color"] == "#222222"
     assert "245,240,230" in ops["set_captions"]["style"]["bg"]
 
+def test_brief_palette_replaces_stale_draft_palette():
+    draft = {"palette": {"bg": "#000000", "accent": "#00aa00", "accent_solid": "#00aa00"}}
+    brief = {"palette": {"bg": "#ffffff", "accent": "#aa0000"}}
+    bg, accent, solid, hue, ink = build_shorts_pack._theme(brief, draft, "personal")
+    assert bg == "#ffffff" and accent == "#aa0000" and solid == "#aa0000" and hue == 0
+
+def test_render_html_qa_allows_more_than_10_slides():
+    import render_carousel
+    slides = [f'<div class="slide" id="s{i}"></div>' for i in range(1, 13)]
+    res = render_carousel.html_qa("<svg></svg>", slides, "personal")
+    assert not any("slide count" in x for x in res["issues"]), res
+
+def test_transitions_string_is_parsed_not_chars():
+    draft = {"scenes": [{"visual": "v", "duration_s": 2.0}, {"visual": "v2", "duration_s": 2.0}], "script": "hi there"}
+    brief = {"transitions": "fade,zoom"}
+    sc = build_shorts_pack.split_scenes(draft, brief)
+    pack = build_shorts_pack.make_ops("personal", brief, draft, sc)
+    transitions = [o["track"]["transition"]["type"] for o in pack["ops"] if o["op"] == "add_track"]
+    assert transitions == ["fade", "zoom"], transitions
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

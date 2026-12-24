@@ -120,15 +120,39 @@ def _rgba(hex_colour, alpha):
 
 def _theme(brief, draft, track):
     """Resolve theme from the response/draft/brief; neutral defaults only if nothing supplied."""
-    sources = [s for s in (draft, brief) if isinstance(s, dict)]  # brief/user response wins over generated draft
+    colour_keys = ("bg", "background", "accent", "accent_solid", "ink", "text", "highlight", "accent_hue")
+    def palette_of(src):
+        pal = {}
+        for k in ("palette", "theme", "colors"):
+            if isinstance(src.get(k), dict): pal.update(src[k])
+        return pal
     theme = {}
-    for source in sources:
-        for key in ("palette", "theme", "colors"):
-            if isinstance(source.get(key), dict):
-                theme.update(source[key])
-        for key in ("bg", "background", "accent", "accent_solid", "ink", "text", "highlight", "accent_hue"):
-            if source.get(key) not in (None, ""):
-                theme[key] = source[key]
+    if isinstance(draft, dict):
+        theme.update(palette_of(draft))
+        for k in colour_keys:
+            if draft.get(k) not in (None, ""): theme[k] = draft[k]
+    if isinstance(brief, dict):
+        bpal = palette_of(brief)
+        bdirect = {k: brief[k] for k in colour_keys if brief.get(k) not in (None, "")}
+        if bpal:
+            # a brief palette replaces the generated draft palette as one unit
+            theme = dict(bpal)
+        elif bdirect:
+            theme = dict(theme)
+        else:
+            bdirect = {}
+        theme.update(bpal)
+        theme.update(bdirect)
+        # direct overrides invalidate stale dependent keys from the draft
+        if "accent" in bdirect or "accent_solid" in bdirect:
+            if "accent_solid" not in bpal and "accent_solid" not in bdirect:
+                theme.pop("accent_solid", None)
+        if "accent" in bdirect or "accent_solid" in bdirect or "accent_hue" in bdirect:
+            if "accent_hue" not in bpal and "accent_hue" not in bdirect:
+                theme.pop("accent_hue", None)
+        if "bg" in bdirect or "background" in bpal or "bg" in bpal:
+            if "ink" not in bpal and "ink" not in bdirect and "text" not in bdirect:
+                theme.pop("ink", None); theme.pop("text", None)
     bg = _norm_hex(theme.get("bg") or theme.get("background"), "#0B0D12")
     accent = _norm_hex(theme.get("accent") or theme.get("highlight"), "#D9DDE3")
     accent_solid = _norm_hex(theme.get("accent_solid") or accent, accent)
@@ -160,6 +184,10 @@ def make_ops(track, brief, draft, scenes):
                                           "ratio": ratio, "fps": fps, "res": res, "bg": bg, "fill": True}},
            {"op": "upsert_custom_fx", "id": fx_id, "def": {"params": fx_params, "code": fx_code(track)}}]
     trans_seq = brief.get("transitions") or draft.get("transitions") or ["slideLeft", "zoom", "wipeUp", "flash", "fade", "cut"]
+    if isinstance(trans_seq, str):
+        trans_seq = [t for t in re.split(r"[,\s]+", trans_seq.strip()) if t]
+    if not isinstance(trans_seq, (list, tuple)):
+        trans_seq = ["cut"]
     trans_seq = [t for t in trans_seq if t in TRANSITIONS] or ["cut"]
     anim_seq = brief.get("anims") or draft.get("anims") or [
         {"from": {"scale": 0.94, "x": -34, "y": 14, "rot": -1.5, "opacity": 0.72}, "to": {"scale": 1.08, "x": 10, "y": -8, "rot": 0.4, "opacity": 1}},

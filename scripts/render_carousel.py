@@ -122,8 +122,8 @@ def html_qa(html_text, slides, track):
     if re.search(r"linear-gradient\([^)]*\)\s*1px\s*,\s*transparent\s*1px", html_text) or re.search(r"linear-gradient\([^)]*\)\s*1px\s*,[^;]*\n[^}]*1px", html_text):
         issues.append("hardcoded grid-line background pattern detected")
     checks["slide_count"] = len(slides)
-    if len(slides) < 1 or len(slides) > 10:
-        issues.append("slide count outside 1..10")
+    if len(slides) < 1:
+        issues.append("slide count must be at least 1")
     if track == "trixel":
         missing = []
         for i, s in enumerate(slides, 1):
