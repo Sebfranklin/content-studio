@@ -90,3 +90,19 @@ Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each rem
 - Carousel slides need a detailed image prompt (10+ words) and 3:4 design.
 - Keep replies short and plain. One fact per line. No closing offers.
 - Do not touch lead-gen files or the shared `content-bot` service.
+
+
+## Workbook and tickets live in content-playbook
+
+The workbook is the `content-playbook` skill at `~/.agents/skills/content-playbook/SKILL.md`.
+Its tickets live in `~/.agents/skills/content-playbook/tickets/` and its helper is `~/.agents/skills/content-playbook/scripts/tickets.py`.
+Load that skill and work its tickets 00–12 for every run.
+
+## Full playbook (load this too)
+For the complete current rules — storytelling/critic loop, platform checkers, Cactus Whistle STT, synced scene cuts, Videen rendering, sound design, here.now delivery — load the `content-playbook` skill (`~/.agents/skills/content-playbook/SKILL.md`).
+
+## Video sound pass
+- Videos get timed SFX plus one quiet ambient/music bed unless Franklin says voice-only.
+- Derive cues from final script word timestamps; never hardcode sound IDs or one music track.
+- Use free sources (Mixkit direct WAV/MP3, or the Cinetic sfx catalogue), record licence beside each file, mix with ffmpeg adelay/amix, verify levels; state if not auditioned by ear.
+- Republishing here.now can create a new URL; always verify and return the newest link.
