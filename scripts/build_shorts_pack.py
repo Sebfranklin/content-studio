@@ -177,9 +177,12 @@ def make_ops(track, brief, draft, scenes):
         dur = min(dur, max(0.05, cap_total - cur))
         cap_items.append({"id": f"c{i}", "text": ch, "start": round(cur, 2), "end": round(cur + dur, 2)})
         cur += dur
-    cap_style = {"preset": "classic", "font": "DM Sans", "size": 40, "y": 0.78,
+    cap_font = brief.get("caption_font") or draft.get("caption_font") or "sans-serif"
+    try: cap_size = int(brief.get("caption_size") or draft.get("caption_size") or 40)
+    except Exception: cap_size = 40
+    cap_style = {"preset": "classic", "font": cap_font, "size": cap_size, "y": 0.78,
                  "color": "#FFFFFF", "highlight": accent, "bg": "rgba(11,16,32,0.72)", "anim": "pop"}
-    for src in (brief, draft):
+    for src in (draft, brief):
         cs = src.get("caption_style") if isinstance(src, dict) else None
         if isinstance(cs, dict): cap_style.update(cs)
     try: cap_style["y"] = max(0.5, min(0.92, float(cap_style.get("y", 0.78))))
@@ -233,14 +236,22 @@ def validate_ops(pack):
             if (tr.get("transition") or {}).get("type") not in TRANSITIONS:
                 errs.append(f"{tr.get('id')} transition invalid")
         if op.get("op") == "set_captions":
-            cy = (op.get("style") or {}).get("y", 0.78)
-            if not (0.5 <= float(cy) <= 0.92):
-                errs.append("captions y out of safe range")
+            try:
+                cy = float((op.get("style") or {}).get("y", 0.78))
+                if not (0.5 <= cy <= 0.92):
+                    errs.append("captions y out of safe range")
+            except (TypeError, ValueError):
+                errs.append("captions y must be a number")
         if op.get("op") == "set_overlays":
             for it in op.get("items", []):
-                if it.get("kind") == "pill" and not (0.02 <= float(it.get("y", 0)) <= 0.25):
+                if not isinstance(it, dict):
+                    errs.append("overlay item must be an object"); continue
+                try: oy = float(it.get("y", 0))
+                except (TypeError, ValueError):
+                    errs.append("overlay y must be a number"); continue
+                if it.get("kind") == "pill" and not (0.02 <= oy <= 0.25):
                     errs.append("pill overlay y out of top safe zone")
-                if abs(float(it.get("y", 0)) - 0.78) < 0.14:
+                if abs(oy - 0.78) < 0.14:
                     errs.append("overlay enters caption clearance")
     return errs
 
@@ -299,7 +310,11 @@ def main():
     if visual in ("ai_art_prompt", "stickman", "stickman_ref"):
         for s in scenes:
             desc = s.get("visual") or s.get("on_screen") or "symbolic scene"
-            lines.append(f"Scene {s['n']:02d} (9:16, text-free, no captions): {desc}. Reserve calm empty bands at y 0.08-0.18 top and y 0.74-0.92 bottom for overlays/captions; keep subject in middle; cinematic soft light, cohesive palette.")
+            ratio_txt = brief.get("ratio") or draft.get("ratio") or "9:16"
+            top_band = brief.get("top_safe_band") or draft.get("top_safe_band") or "0.08-0.18"
+            cap_y = (brief.get("caption_style") or {}).get("y", 0.78) if isinstance(brief.get("caption_style"), dict) else brief.get("caption_y", 0.78)
+            bot_band = brief.get("bottom_safe_band") or draft.get("bottom_safe_band") or f"{max(0.5, float(cap_y)-0.12):.2f}-{min(1.0, float(cap_y)+0.12):.2f}"
+            lines.append(f"Scene {s['n']:02d} ({ratio_txt}, text-free, no captions): {desc}. Reserve calm empty bands at y {top_band} top and y {bot_band} bottom for overlays/captions; keep subject in middle; soft light matching the brief's style, cohesive palette.")
     else:
         lines.append("# AI art / stickman mode not active; enable one of those visual modes for scene prompts.")
     write_text(img_path, "\n".join(lines) + "\n")

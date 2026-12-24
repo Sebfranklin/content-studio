@@ -39,7 +39,7 @@ CRAFT RULES:
 - Follow the requested slide count exactly when a number/range is given; when the count is auto, honor the draft's slides (the story decides the number — do not force a fixed template count). Keep total HTML concise enough to finish completely; never cut off mid-tag.
 - Accessibility: strong contrast (>=4.5:1 body, >=3:1 large display), generous empty space, readable hierarchy.
 - All quotes/claims must come from the supplied draft/facts; do not invent stats, prices or services. Trixel scope language must match supplied catalog info; never offer excluded services.
-- CONCISE BUDGET: keep total HTML under 12KB (~200 lines max). Compact CSS, reuse classes, no comments, no JS, no base64 images, minimal repeated markup. Every slide and the document MUST be fully closed (</div></div></html>) within the token budget."""
+- CONCISE BUDGET: keep total HTML within the html_budget_kb supplied in the JSON payload (default 12KB), compact CSS, reuse classes, no comments, no JS, no base64 images, minimal repeated markup. Every slide and the document MUST be fully closed (</div></div></html>) within the token budget."""
 
 
 def load_palette(track, mood):
@@ -221,6 +221,13 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
         n = draft_slides
     else:
         n = "auto (the story/draft decides; do not assume a fixed count)"
+    html_budget_kb = 12
+    try:
+        if isinstance(n, int) and n > 0:
+            html_budget_kb = max(12, int(n * 1.5) + 4)
+            max_tokens = max(max_tokens, min(48000, 3000 + n * 900))
+    except Exception:
+        pass
     tail = {
         "task": "bespoke_carousel_html",
         "run_id": run_id,
@@ -228,6 +235,7 @@ def generate_design(run_id, ratio="1:1", note="", force=False, max_tokens=12000,
         "format": fmt,
         "canvas": {"width": W, "height": H, "device_px": f"{W}x{H}", "safe_margin_px": 64, "export_scale": 2},
         "slide_count": n,
+        "html_budget_kb": html_budget_kb,
         "color_mood": mood,
         "palette": load_palette(track, mood),
         "custom_style": brief.get("custom_style", ""),

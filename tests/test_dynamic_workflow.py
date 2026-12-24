@@ -66,6 +66,29 @@ def test_default_theme_is_neutral_and_brief_wins():
     bg2, _, _, hue2 = build_shorts_pack._theme({"palette": {"bg": "#112233", "accent": "#ff0000"}}, {"palette": {"bg": "#445566", "accent": "#00ff00"}}, "personal")
     assert bg2 == "#112233" and hue2 == 0, (bg2, hue2)
 
+def test_validate_ops_rejects_bad_numbers_without_crashing():
+    pack = {"ops": [{"op": "set_captions", "style": {"y": "bad"}, "items": []},
+                    {"op": "set_overlays", "items": [{"kind": "pill", "y": "bad"}]}]}
+    errs = build_shorts_pack.validate_ops(pack)
+    assert any("captions y" in e for e in errs)
+    assert any("overlay y" in e for e in errs)
+
+def test_caption_font_and_prompt_ratio_are_dynamic():
+    draft = {"scenes": [{"visual": "v", "duration_s": 2.5}], "script": "hello world", "ratio": "4:5",
+             "caption_font": "Georgia", "caption_style": {"y": 0.8}, "hashtags": ["#One"]}
+    brief = {"ratio": "4:5"}
+    sc = build_shorts_pack.split_scenes(draft, brief)
+    pack = build_shorts_pack.make_ops("personal", brief, draft, sc)
+    ops = {o["op"]: o for o in pack["ops"]}
+    assert ops["set_captions"]["style"]["font"] == "Georgia"
+    assert abs(ops["set_captions"]["style"]["y"] - 0.8) < 1e-6
+    assert not build_shorts_pack.validate_ops(pack)
+
+def test_writer_schema_has_hashtags_and_numeric_duration():
+    sv = writer.draft_instructions("short_video", "auto")
+    assert '"hashtags"' in sv and "duration_s must be a number" in sv and "40-65" not in sv
+    assert '"hashtags"' in writer.draft_instructions("carousel", "auto")
+
 def test_captions_hashtags_dynamic():
     d = {"format": "carousel", "slides": [{"headline": "H", "subline": "S"}]}
     assert studio.captions(d, "personal", {"pillar": "ai_and_christianity"})["tiktok"] == "H"

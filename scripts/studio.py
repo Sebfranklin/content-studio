@@ -15,7 +15,7 @@ Usage:
 Each run lives in runs/<run_id>/ and uses the existing writer, research,
 QA, render and history scripts directly. No Telegram server or shared state.
 """
-import argparse, json, os, shutil, subprocess, sys
+import argparse, re, json, os, shutil, subprocess, sys
 from datetime import datetime, timezone, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -275,6 +275,7 @@ def cmd_new(args):
         "model": getattr(args, "model", "") or "",
         "custom_style": getattr(args, "style", "") or "",
         "ratio": getattr(args, "ratio", "") or "",
+        "hashtags": [h for h in re.split(r"[\s,]+", str(getattr(args, "hashtags", "") or "").strip()) if h] if getattr(args, "hashtags", "") else [],
         "idea": idea[:2000],
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -630,6 +631,7 @@ def main():
     p.add_argument("--image-model", default="", help="Antigravity image model slug (overrides config/models.yaml)")
     p.add_argument("--style", default="", help="free-form art direction/style/colour/font direction from the user")
     p.add_argument("--ratio", default="", choices=["", "1:1", "4:5", "3:4"], help="output ratio; empty = use brief ratio or 1:1")
+    p.add_argument("--hashtags", default="", help="hashtags for TikTok/carousel captions, e.g. '#ai #faith'")
     p.set_defaults(fn=cmd_new)
 
     p = sub.add_parser("research")

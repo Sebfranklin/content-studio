@@ -317,11 +317,12 @@ def draft_instructions(fmt, visual):
     if fmt in ("short_video", "short-video", "shorts"):
         return common + (' Schema: {"format":"short_video","script":"spoken script: choose length from the brief or the story (no fixed template length), kallaway zig-zag",'
                          '"caption":"TikTok caption <=220 chars with tri-layer search keyword","search_keywords":["3-5 phrases"],'
+                         '"hashtags":["3-5 accurate topic hashtags"],'
                          '"tts_gemini":{"style":"one short delivery style block","text":"verbatim spoken text with max 4-6 <pause>/<emphasis> style tags, no SSML, no timestamps"},'
                          '"tts_assemblyai":{"text":"same verbatim script, zero tags"},'
-                         '"scenes":[{"scene":1,"visual":"image or clip direction","on_screen":"optional overlay only if requested","duration_s":"choose per beat"}]} — as many scenes as the script needs; every scene must carry a visual and timing direction.')
+                         '"scenes":[{"scene":1,"visual":"image or clip direction","on_screen":"optional overlay only if requested","duration_s":3.0}]} — as many scenes as the script needs; duration_s must be a number in seconds (never a text instruction); every scene must carry a visual and timing direction.')
     if fmt in ("carousel", "carousel_1x1", "1x1"):
-        return common + (' Schema: {"format":"carousel","slides":[{"headline":"short 3-8 words","subline":"one complete sentence under 25 words",'
+        return common + (' Schema: {"format":"carousel","hashtags":["3-5 accurate topic hashtags"],"slides":[{"headline":"short 3-8 words","subline":"one complete sentence under 25 words",'
                          '"image_prompt":"detailed visual prompt for the subject: state the ratio (3:4 for stills, 9:16 for video), setting, light direction, mood, composition, and the ANIMATION ANCHORS (where moving objects sit and which way they move) plus calm caption space",'
                          '"visual_mode":"auto or the requested visual from the brief; no fixed palette"}]} — choose the number of slides dynamically from the topic and story; the brief may set an exact count or range, never assume a fixed template number. Each slide visually distinct: NO repetitive numbered 01/08 template, vary composition, alternate image/text focus, no cookie-cutter layout.')
     return common + (' Schema: {"format":"single_card","slides":[{"headline":"quote/verse <=20 words","subline":"optional reflection 7-14 words",'
@@ -343,7 +344,7 @@ def run_draft(run_id, hook_index, tier="asap"):
     visual = brief.get("visual", "auto")
     sys_prefix = SYSTEM_PREFIX.get(track, SYSTEM_PREFIX["personal"])
     if fmt in ("short_video", "short-video", "shorts"):
-        sys_prefix += "\nFormat-specific: short video for TikTok; spoken script 40-65 seconds; tri-layer SEO keyword."
+        sys_prefix += "\nFormat-specific: short video for TikTok; script length chosen from the brief or the story (no fixed template length); tri-layer SEO keyword."
     elif fmt in ("carousel", "single_card", "carousel_1x1"):
         sys_prefix += "\nFormat-specific: storyboard slides; number of slides is dynamic from the story/brief (no fixed template count); every slide looks visually distinct, no numbered cookie-cutter template; image prompts are text-free, include ratio/light/ANIMATION ANCHORS and reserve calm negative space; never force a fixed palette."
     tail = {
@@ -357,6 +358,7 @@ def run_draft(run_id, hook_index, tier="asap"):
         "hook_index": hook_index,
         "facts": fact_items,
         "schema_note": draft_instructions(fmt, visual),
+        "hashtags_from_brief": brief.get("hashtags") or "",
     }
     if brief.get("repo_seed"):
         tail["repo_seed"] = brief["repo_seed"]
