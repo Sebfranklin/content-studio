@@ -258,6 +258,16 @@ Round 9's review found that the two-dirname bug had two more homes:
 |---|---|
 | `render_carousel.py` and `ui.py` computed `tmp` as `/data/home/tmp`, so carousel working files and the Chrome profile landed outside the repo and "Clean tmp" could not see them | both use `ROOT/tmp`. `history.py` and `research.py` were checked and their two-dirname ROOT is correct (they want the repo root) |
 
+Round 10's review found one class of stale reference the path check could not see:
+
+| Finding | Fix |
+|---|---|
+| The trixel-leads skill still named repo-relative paths (`workflow/trixeltech/OUTREACH.md`, `content/config/models.yaml`, `trixeltech/leads/prospect_history.csv`). From the new leads repo those mean `/data/home/trixel-leads/...`, where nothing exists, yet the path check passed because it only matched `/data/home/...` | the skill now names absolute paths, and the check flags any bare `workflow/`, `content/` or `trixeltech/` path inside a skill file as MISSING |
+| `ui.py`'s `_clean_tmp()` used `ROOT` from a star import that sits below the module's own `ImportError` guard, so it would NameError if ever revived | it computes the path from `__file__` |
+| 3.5 MB of render leftovers sit in `/data/home/workflow/tmp`, which neither repo's cleanup reaches any more | left in place: the old tree is Franklin's to retire, and deleting is his call |
+| The note said the old repo shows 167 status lines; it shows 168 | the number is a measurement, not a promise; the note's row already says the tree must be committed before it retires |
+| The trigger check header said the deployed trigger cannot be read "from here"; `wrangler` is installed, it just needs network + auth | header corrected to say what is true |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 

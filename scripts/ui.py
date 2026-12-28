@@ -270,9 +270,11 @@ def show_box(session, brief, note=""):
 
 
 def _clean_tmp():
-    # HERE is the scripts dir and ROOT the repo (bot_lib defines both); two
-    # dirname()s landed on /data/home after the 2026-12-28 split.
-    tmp = os.path.join(ROOT, "tmp")
+    # This module is disabled at import (raises ImportError above), so nothing
+    # here runs; the path is computed from __file__ rather than ROOT because the
+    # star import that defines ROOT is below the guard. Two dirname()s put this
+    # on /data/home after the 2026-12-28 split.
+    tmp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tmp")
     freed = 0
     removed = []
     if os.path.isdir(tmp):
