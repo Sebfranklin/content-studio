@@ -187,6 +187,20 @@ Round 2 checked those fixes and found three more, all fixed:
 | The note's secrets row matched itself, because the token it greps for appeared in its own text, so the documented command could never pass | the token is written with a character class (`thk_liv` + `[e]`) so the row cannot match itself |
 | The note said "unchanged" about the worker while also describing changing it; the old tree's file count was quoted from memory | both corrected with measured numbers |
 
+Round 3 added the stage timestamps and exposed three more, fixed here:
+
+| Finding | Fix |
+|---|---|
+| `_parse_last_json` compared a per-object offset across different start points, so it ranked by length: a long earlier summary beat the short skip JSON, and the card reported a finished run that never started | the offset is made absolute (`start + end`) before comparing |
+| The "already ran today → 200" branch was unreachable: `/cron` returns before the run, so a skip never reached that frame | `launch_run` now refuses synchronously when today's run finished, and the endpoint answers 200 for a refusal |
+| A refusal was detected by the substring "already", so a real failure such as "lock already held" answered 200 | the test names the two refusal keys exactly |
+| `analysis_failed_at` / `analysis_finished_at` were written and never read | the resume message now says which stage died |
+| The checker read two of the four skill files, and the `.dsh` copy of the content skill still pointed into the pre-split tree | both skill directories are read, and that symlink was re-pointed |
+
+A note on symlinks, since it bit twice: writing to a path that is a symlink
+follows it and overwrites the file behind it (the `os.replace` bug above is the
+same mechanism), so a skill file that is a symlink must be edited at its target.
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 
