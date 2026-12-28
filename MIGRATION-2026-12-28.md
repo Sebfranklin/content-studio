@@ -252,6 +252,12 @@ Round 8 found one real bug behind a docstring:
 | `scan_builds.py`'s comment said the pre-split repo was "listed first"; it is the fifth key | the comment says what is true |
 | The trigger check cannot see the deployed trigger at all (it lives in Cloudflare) | the header now says so, and the NOTE is that drift made visible instead of a silent pass |
 
+Round 9's review found that the two-dirname bug had two more homes:
+
+| Finding | Fix |
+|---|---|
+| `render_carousel.py` and `ui.py` computed `tmp` as `/data/home/tmp`, so carousel working files and the Chrome profile landed outside the repo and "Clean tmp" could not see them | both use `ROOT/tmp`. `history.py` and `research.py` were checked and their two-dirname ROOT is correct (they want the repo root) |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 
