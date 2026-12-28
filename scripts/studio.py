@@ -4,16 +4,20 @@
 Usage:
   studio.py new --track personal --slot 1 --idea "..." [--format single_card] [--visual pure_html] [--count auto] [--mood auto] [--tier asap]
   studio.py research RUN_ID [--topic "..."]
-  studio.py hooks RUN_ID [--count 3] [--note "..."]
-  studio.py draft RUN_ID --hook 1 [--note "..."] [--tier asap]
+  studio.py hooks RUN_ID [--count 3] [--note "..."] [--external-hooks hooks.json]
+  studio.py draft RUN_ID --hook 1 [--note "..."] [--tier asap] [--external-draft JSON] [--no-llm]
   studio.py render RUN_ID [--ratio 1:1]
   studio.py drop RUN_ID [--reason "..."]
   studio.py posted RUN_ID
-  studio.py suggest TRACK SLOT [--refresh]
+  studio.py suggest TRACK SLOT [--refresh] [--external-suggest suggestions.json]
   studio.py remind TRACK SLOT [--dry-run]
 
 Each run lives in runs/<run_id>/ and uses the existing writer, research,
 QA, render and history scripts directly. No Telegram server or shared state.
+
+A driving agent (any model, any harness) can supply every piece of thinking with
+--external-* and run the whole flow with --no-llm: studio.py then writes nothing
+itself and only enforces the brief, the research, QA, history and render gates.
 """
 import argparse, re
 import design_html, json, os, shutil, subprocess, sys
@@ -268,6 +272,35 @@ def get_suggestions(track, slot, refresh=False):
 
 
 def cmd_suggest(args):
+    # External lane: the driving agent offers the angles, nothing is called.
+    ext = getattr(args, "external_suggest", "") or ""
+    if ext:
+        try:
+            supplied = json.loads(ext) if ext.lstrip().startswith(("[", "{")) else read_json(ext, None)
+        except Exception as e:
+            return fail("--external-suggest must be JSON or a path to JSON: " + str(e)[:120])
+        items = supplied.get("suggestions") if isinstance(supplied, dict) else supplied
+        if not isinstance(items, list) or not items:
+            return fail("--external-suggest needs a non-empty list of angles")
+        angles = [str(it.get("angle") if isinstance(it, dict) else it).strip()[:180] for it in items[:3]]
+        angles = [a for a in angles if a]
+        if not angles:
+            return fail("--external-suggest items had no angle text")
+        row = slot_row(args.track, args.slot)
+        record = {"track": args.track, "slot": str(args.slot), "pillar": row.get("pillar") or "?",
+                  "time": row.get("time") or "", "suggestions": angles, "external": True,
+                  "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        with _SuggestLock():
+            data = read_json(SUGGEST_PATH, {}) or {}
+            if not isinstance(data, dict):
+                data = {}
+            data[suggestion_key(args.track, args.slot)] = record
+            today = now_wat().strftime("%Y-%m-%d")
+            data = {k: v for k, v in data.items() if str(k).startswith(today + ":")}
+            write_json(SUGGEST_PATH, data)
+        return out({"ok": True, "cached": False, "external": True, "track": args.track,
+                    "slot": str(args.slot), "pillar": record["pillar"],
+                    "time": record["time"], "suggestions": angles})
     was_cached = bool(load_suggestions(args.track, args.slot)) and not args.refresh
     try:
         rec = get_suggestions(args.track, args.slot, refresh=args.refresh)
@@ -356,7 +389,10 @@ def facts_source_count(facts):
             if isinstance(it, dict) and str(it.get("url", "")).startswith("http"):
                 n += 1
     for key in ("tiktok", "x", "tinyfish"):
-        for it in facts.get(key) or []:
+        rows = facts.get(key)
+        if not isinstance(rows, list):
+            continue
+        for it in rows:
             if isinstance(it, dict) and (str(it.get("url", "")).startswith("http") or it.get("text")):
                 n += 1
     return n
@@ -365,6 +401,51 @@ def facts_source_count(facts):
 def cmd_hooks(args):
     rdir, brief, _, _ = load_run(args.run_id)
     set_stage(rdir, "hooks_started")
+    # External lane: the driving agent wrote the hooks, so no provider is called.
+    # They pass the same shape and the same fact-grounding rule as writer.py.
+    ext = getattr(args, "external_hooks", "") or ""
+    if ext:
+        try:
+            supplied = json.loads(ext) if ext.lstrip().startswith(("[", "{")) else read_json(ext, None)
+        except Exception as e:
+            return fail("--external-hooks must be JSON or a path to JSON: " + str(e)[:120])
+        rows = supplied.get("hooks") if isinstance(supplied, dict) else supplied
+        if not isinstance(rows, list) or not rows:
+            return fail("--external-hooks needs a non-empty list of {hook, label, why}")
+        facts_doc = read_json(os.path.join(rdir, "02_facts.json"), {}) or {}
+        real = {}
+        for bucket in ("tinyfish", "external"):
+            items = facts_doc.get(bucket)
+            if not isinstance(items, list):
+                # "external": true is the marker this lane writes, not a row list
+                continue
+            for it in items:
+                if isinstance(it, dict) and it.get("url"):
+                    real[it["url"]] = it
+        for b in ("keywords", "news", "quotes"):
+            for it in ((facts_doc.get("exa") or {}).get(b) or []):
+                if isinstance(it, dict) and it.get("url"):
+                    real[it["url"]] = it
+        hooks = []
+        for i, row in enumerate(rows[:args.count], 1):
+            if not isinstance(row, dict) or not str(row.get("hook") or "").strip():
+                return fail("hook %d has no 'hook' text" % i)
+            cited = []
+            for f in row.get("facts") or []:
+                if isinstance(f, dict) and f.get("url") in real and f.get("date"):
+                    cited.append(f)
+            hooks.append({"index": i,
+                          "label": row.get("label") or "",
+                          "hook": str(row["hook"])[:300],
+                          "why": str(row.get("why") or "")[:300],
+                          "keywords": row.get("keywords") or [],
+                          "facts": cited[:2]})
+        out_obj = {"run_id": args.run_id, "track": brief.get("track", "personal"),
+                   "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                   "hooks": hooks, "external": True,
+                   "usage": {"model": "external", "provider": "driver"}}
+        write_json(os.path.join(rdir, "03_hooks.json"), out_obj)
+        return out({"ok": True, "run_id": args.run_id, "external": True, "hooks": hooks})
     fpath = os.path.join(rdir, "02_facts.json")
     facts = read_json(fpath, {}) or {}
     if facts_source_count(facts) == 0 and os.environ.get("CONTENT_SKIP_RESEARCH", "") != "1":
@@ -399,16 +480,18 @@ def cmd_draft(args):
             return fail("--external-draft must be a JSON object")
         draft_obj.setdefault("format", brief.get("format", "single_card"))
         write_json(os.path.join(rdir, "04_draft.json"), {"draft": draft_obj})
-        rc, qa = run_script("qa_gate.py", ["--draft", os.path.join(rdir, "04_draft.json"),
-                                           "--facts", os.path.join(rdir, "02_facts.json"),
-                                           "--track", brief.get("track", "personal"), "--auto-rewrite"], 300)
+        qa_cmd = ["--draft", os.path.join(rdir, "04_draft.json"),
+                  "--facts", os.path.join(rdir, "02_facts.json"),
+                  "--track", brief.get("track", "personal")]
+        qa_cmd += ["--no-llm"] if getattr(args, "no_llm", False) else ["--auto-rewrite"]
+        rc, qa = run_script("qa_gate.py", qa_cmd, 300)
         return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "external": True,
                     "draft": draft_obj, "qa": qa}, 0 if qa.get("passed") else 1)
     hs = hooks.get("hooks") or []
     try:
         idx = int(args.hook)
         hook = hs[idx - 1]["hook"]
-    except Exception:
+    except TypeError:
         return fail("pick a valid hook number from studio.py hooks")
     if args.note:
         brief.setdefault("alters", []).append(args.note[:300])
@@ -423,9 +506,11 @@ def cmd_draft(args):
                                       "--hook-index", str(idx), "--tier", tier], 720)
     if not dr.get("ok"):
         return fail("draft writer failed: " + str(dr.get("error", ""))[:300])
-    rc, qa = run_script("qa_gate.py", ["--draft", os.path.join(rdir, "04_draft.json"),
-                                       "--facts", os.path.join(rdir, "02_facts.json"),
-                                       "--track", brief.get("track", "personal"), "--auto-rewrite"], 300)
+    qa_cmd = ["--draft", os.path.join(rdir, "04_draft.json"),
+              "--facts", os.path.join(rdir, "02_facts.json"),
+              "--track", brief.get("track", "personal")]
+    qa_cmd += ["--no-llm"] if getattr(args, "no_llm", False) else ["--auto-rewrite"]
+    rc, qa = run_script("qa_gate.py", qa_cmd, 300)
     wrap = read_json(os.path.join(rdir, "04_draft.json"), {}) or {}
     draft = wrap.get("draft", wrap) if isinstance(wrap, dict) else {}
     return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "hook": hook,
@@ -505,16 +590,20 @@ def cmd_render(args):
 
     track = brief.get("track") or "personal"
     files, tweets = [], []
-    # Opt-in image lane: only when the brief asked for one. One call, one file.
-    # Fails closed (no silent skip) when no image model is configured.
+    # Pictures: Google Flow is the default route and it is driven by the agent
+    # (the google-flow skill), so the images are dropped into runs/<id>/input/
+    # before render and nothing here calls a picture API.
+    # Cloudflare Workers AI runs ONLY when the brief asks for it (--image), so a
+    # standing deck never spends image credits by accident.
     img_brief = (brief.get("image_brief") or "").strip()
     if img_brief:
-        import antigravity_image as _agi
+        import cloudflare_image as _cfi
         import hashlib as _hl
         _ih = _hl.sha256((img_brief + "|" + (brief.get("image_model") or "")).encode()).hexdigest()[:8]
-        gen_path = os.path.join(rdir, "input", "generated-%s.png" % _ih)
+        gen_name = "generated-%s.png" % _ih
+        gen_path = os.path.join(rdir, "input", gen_name)
         if not os.path.isfile(gen_path):
-            res = _agi.generate(args.run_id, img_brief, out_name="generated-%s.png" % _ih, model=brief.get("image_model") or "")
+            res = _cfi.generate(args.run_id, img_brief, out_name=gen_name, model=brief.get("image_model") or "")
             if not res.get("ok"):
                 return fail("image generation failed: " + str(res.get("error", ""))[:300], 1)
             set_stage(rdir, "image_generated", image=res.get("path"))
@@ -653,6 +742,14 @@ def cmd_prep(args):
     rid = day + "-prep"
     rdir = os.path.join(ROOT, "runs", rid)
     os.makedirs(os.path.join(rdir, "input"), exist_ok=True)
+    if getattr(args, "no_llm", False):
+        # No provider is called: the digest is the schedule, and a driving agent
+        # writes the pitches itself with studio.py suggest --external-suggest.
+        import state_lib
+        return out({"ok": True, "run_id": rid, "external": True, "no_llm": True,
+                    "digest_path": os.path.join(rdir, "digest.json"),
+                    "digest": state_lib.build_digest(),
+                    "next": "write pitches with: studio.py suggest <track> <slot> --external-suggest angles.json"})
     rc, res = run_script("writer.py", ["--mode", "pitches", "--run-id", rid], 600)
     digest_path = os.path.join(rdir, "digest.json")
     import state_lib
@@ -675,8 +772,8 @@ def main():
     p.add_argument("--mood", default="auto")
     p.add_argument("--tier", default="asap", choices=["asap", "balanced", "flex"])
     p.add_argument("--model", default="", help="explicit model id for this run; overrides config/models.yaml")
-    p.add_argument("--image", default="", help='opt-in image brief, e.g. --image "warm photo of a phone on a table, morning light". Generates ONE image at render via Antigravity.')
-    p.add_argument("--image-model", default="", help="Antigravity image model slug (overrides config/models.yaml)")
+    p.add_argument("--image", default="", help='opt-in picture brief, e.g. --image "warm photo of a phone on a table, morning light". Generates ONE picture at render through Cloudflare Workers AI; omit it and pictures come from Google Flow.')
+    p.add_argument("--image-model", default="", help="Cloudflare model slug, e.g. @cf/black-forest-labs/flux-1-schnell (overrides config/models.yaml)")
     p.add_argument("--style", default="", help="free-form art direction/style/colour/font direction from the user")
     p.add_argument("--ratio", default="", choices=[""] + list(design_html.RATIO_DIMS.keys()), help="output ratio; empty = use brief ratio or 1:1")
     p.add_argument("--hashtags", default="", help="hashtags for TikTok/carousel captions, e.g. '#ai #faith'")
@@ -691,14 +788,16 @@ def main():
     p.add_argument("run_id")
     p.add_argument("--count", type=int, default=3)
     p.add_argument("--note", default="")
+    p.add_argument("--external-hooks", default="", help="JSON (or a path) of [{hook,label,why,keywords,facts}] written by the driving agent; skips the writer")
     p.set_defaults(fn=cmd_hooks)
 
     p = sub.add_parser("draft")
     p.add_argument("run_id")
-    p.add_argument("--hook", required=True, type=int)
+    p.add_argument("--hook", default=None, type=int, help="which saved hook to expand (required unless --external-draft)")
     p.add_argument("--note", default="")
     p.add_argument("--tier", default="", choices=["", "asap", "balanced", "flex"])
     p.add_argument("--external-draft", default="", help="JSON draft written by the chat model; skips Sail")
+    p.add_argument("--no-llm", action="store_true", help="never call a model in QA: report failures instead of rewriting")
     p.set_defaults(fn=cmd_draft)
 
     p = sub.add_parser("render")
@@ -721,16 +820,18 @@ def main():
     p.add_argument("track", choices=["personal", "trixel"])
     p.add_argument("slot", choices=["1", "2", "3"])
     p.add_argument("--refresh", action="store_true")
+    p.add_argument("--external-suggest", default="", help="JSON (or a path) of 3 angles written by the driving agent; skips the writer")
     p.set_defaults(fn=cmd_suggest)
+
+    p = sub.add_parser("prep")
+    p.add_argument("--no-llm", action="store_true", help="do not call a model for the pitches; returns the schedule digest")
+    p.set_defaults(fn=cmd_prep)
 
     p = sub.add_parser("remind")
     p.add_argument("track", choices=["personal", "trixel"])
     p.add_argument("slot", choices=["1", "2", "3"])
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=cmd_remind)
-
-    p = sub.add_parser("prep")
-    p.set_defaults(fn=cmd_prep)
 
     a = ap.parse_args()
     try:

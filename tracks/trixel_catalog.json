@@ -1,7 +1,7 @@
 {
   "brand": "Trixel Technologies",
   "currency": "NGN",
-  "source": "/data/home/workflow/trixeltech/dropbox-mirror/TrixelTech_Complete_Business_Services_Pricing_Scope_Specification.docx",
+  "source": "TrixelTech_Complete_Business_Services_Pricing_Scope_Specification.docx (workflow tree, provenance only)",
   "note": "Seeded from full docx sections 1-48 (2026-12-19). Verify before quoting.",
   "payment": {"options": ["50% deposit + 50% balance", "one-time full payment"], "third_party_costs_separate": true},
   "services": {

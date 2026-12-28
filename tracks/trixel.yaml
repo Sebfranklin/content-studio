@@ -7,12 +7,12 @@ posting_slots_wat: ["09:00", "14:00", "19:30"]
 brand_colors:
   primary: "royal_blue"  # requested; site CSS currently uses #080a0f / #d7ff38 / #fff8e9 / #28404c until confirmed
   site_css_observed: ["#080a0f", "#d7ff38", "#fff8e9", "#28404c"]
-logo: /data/home/workflow/trixeltech/brand/trixel-logo.jpg
-catalog: /data/home/workflow/content/tracks/trixel_catalog.json
+logo: assets/trixel/trixel-logo.jpg
+catalog: tracks/trixel_catalog.json
 
 handles:
   x: "@trixeltech"
   instagram: "@trixeltech"
   facebook: "Trixel Technologies"
 brand_handle: "@trixeltech"
-logo_mark: /data/home/workflow/content/assets/trixel/trixel-mark.png
+logo_mark: assets/trixel/trixel-mark.png

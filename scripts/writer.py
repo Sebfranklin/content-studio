@@ -42,8 +42,39 @@ def _route(task="draft", track=None, tier=None, model=None):
     if not model and not r.get("model") and tier in TIER_ALIAS:
         r = dict(r)
         r["model"] = TIER_ALIAS[tier]
-    base = r.get("base_url") or "http://127.0.0.1:4141/v1"
+    base = r.get("base_url") or ""
     return base.rstrip("/") + "/chat/completions", r.get("model"), r.get("effort"), r.get("api_key_env", "")
+
+
+def _ladder(task, tier, model):
+    """Every route to try, in order: the named model, else the row's `chain`, else the row.
+
+    The chain is written in config/models.yaml, so removing a provider is a YAML
+    line, never a Python edit. A provider with no key configured is skipped.
+    """
+    r = _router.resolve(task, model=model) if model else _router.resolve(task)
+    routes = []
+    if model:
+        routes.append(r)
+    else:
+        for entry in (r.get("chain") or []):
+            try:
+                routes.append(_router.resolve(task, model=entry))
+            except Exception:
+                continue
+        # The task row is the head of its own chain, so appending it blindly made
+        # the last attempt a retry of the first route (5 tries for a 4-route
+        # chain). Append it only when it is not already in the ladder.
+        seen = {(x.get("model"), x.get("base_url")) for x in routes}
+        if (r.get("model"), r.get("base_url")) not in seen:
+            routes.append(r)
+    out = []
+    for row in routes:
+        base = (row.get("base_url") or "").rstrip("/")
+        if not base or not row.get("model"):
+            continue
+        out.append((base + "/chat/completions", row.get("model"), row.get("effort"), row.get("api_key_env", "")))
+    return out
 
 SHARED_RULES = """You write short-form content for Franklin. Non-negotiable style:
 Kallaway's 6 storytelling rules: (1) every beat connects with BUT or THEREFORE, never "and then"; (2) zig-zag rhythm between tension and relief; (3) friend-to-friend plain tone; (4) destination-first clarity — say the point early; (5) Storylens: concrete scene or image, not abstraction; (6) 0-3s open loop that earns the next line.
@@ -113,7 +144,10 @@ def call_sail(system, user, tier="flex", mode="call", run_id="", timeout=600, te
             "design_html": "design", "design_html_repair": "design",
             "chat": "chat", "intent": "intent", "qa_rewrite": "qa_rewrite",
             "suggest": "suggest", "prep": "pitches"}.get(mode, mode)
-    url, model, effort, key_env = _route(task=task, tier=tier, model=model)
+    routes = _ladder(task, tier, model)
+    if not routes:
+        raise RuntimeError("no model route in config/models.yaml for task=%r" % task)
+    url, model, effort, key_env = routes[0]
     body = {
         "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -121,50 +155,70 @@ def call_sail(system, user, tier="flex", mode="call", run_id="", timeout=600, te
         "max_tokens": max_tokens,
         "stream": False,
     }
-    eff = reasoning_effort or effort
-    if eff:
-        body["reasoning_effort"] = eff
-    payload = json.dumps(body).encode()
     t0 = time.time()
     resp = None
-    last_err = None
-    headers = {"Content-Type": "application/json"}
-    if key_env:
-        # Read the key from the environment or ~/.dsh/.env, so a provider row in
-        # config/models.yaml works without exporting anything by hand.
-        try:
-            from state_lib import env as _env
-            _k = _env(key_env) or ""
-        except Exception:
-            _k = os.environ.get(key_env) or ""
-        if _k:
+    tried = []
+    # Walk the ladder: a dead or unpaid provider is skipped, the next one answers.
+    # Only the last route's failure is raised, after every route was tried once.
+    tried = []
+    for idx, (url, model, effort, key_env) in enumerate(routes):
+        headers = {"Content-Type": "application/json"}
+        if key_env:
+            try:
+                from state_lib import env as _env
+                _k = _env(key_env) or ""
+            except Exception:
+                _k = os.environ.get(key_env) or ""
+            if not _k:
+                tried.append(model + " (no key)")
+                continue
             headers["Authorization"] = "Bearer " + _k
-    for attempt in range(3):
-        req = urllib.request.Request(url, data=payload,
-                                     headers=headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                resp = json.loads(r.read().decode())
-            break
-        except urllib.error.HTTPError as e:
-            last_err = e
-            if e.code in (429, 502, 503, 504) and attempt < 2:
-                time.sleep(3 if attempt == 0 else 8)
-                continue
-            raise
-        except urllib.error.URLError as e:
-            last_err = e
-            if attempt < 2:
-                time.sleep(3 if attempt == 0 else 8)
-                continue
-            raise
+        eff = reasoning_effort or effort
+        if eff:
+            body["reasoning_effort"] = eff
+        else:
+            body.pop("reasoning_effort", None)
+        body["model"] = model
+        payload = json.dumps(body).encode()
+        last_route_error = None
+        for attempt in range(2):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, data=payload, headers=headers, method="POST"),
+                                            timeout=timeout) as r:
+                    resp = json.loads(r.read().decode())
+                break
+            except urllib.error.HTTPError as e:
+                last_route_error = e
+                # 401/402/403/404 = this route is unusable, move down the ladder now.
+                if e.code in (401, 402, 403, 404):
+                    break
+                if e.code in (429, 502, 503, 504) and attempt == 0:
+                    time.sleep(3)
+                    continue
+                break
+            except urllib.error.URLError as e:
+                last_route_error = e
+                if attempt == 0:
+                    time.sleep(2)
+                    continue
+                break
+        if resp is not None:
+            answered = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            if answered.strip():
+                break
+            # an empty reply is not an answer: move down the ladder
+            tried.append(model + " (empty)")
+            resp = None
+        tried.append(model + (" (" + str(getattr(last_route_error, "code", "error")) + ")"))
     if resp is None:
-        raise last_err or RuntimeError("sail call failed")
+        raise RuntimeError("every route failed: " + ", ".join(tried))
     ms = int((time.time() - t0) * 1000)
     content = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
     usage = extract_usage(resp)
     entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "mode": mode, "tier": tier,
              "model": model, "latency_ms": ms, **usage}
+    if tried:
+        entry["skipped"] = tried
     if run_id:
         up = os.path.join(ROOT, "runs", run_id, "usage.json")
         prev = read_json(up, [])
@@ -318,7 +372,7 @@ def draft_instructions(fmt, visual):
         return common + (' Schema: {"format":"short_video","script":"spoken script: choose length from the brief or the story (no fixed template length), kallaway zig-zag",'
                          '"caption":"TikTok caption <=220 chars with tri-layer search keyword","search_keywords":["3-5 phrases"],'
                          '"hashtags":["3-5 accurate topic hashtags"],'
-                         '"tts_gemini":{"style":"one short delivery style block","text":"verbatim spoken text with max 4-6 <pause>/<emphasis> style tags, no SSML, no timestamps"},'
+                         '"tts_style":{"style":"one short delivery style block","text":"verbatim spoken text with emotional punctuation: exclamation marks for emphasis, question marks, commas or ellipses for pauses, CAPITALISED stressed words, no SSML or timestamps"},'
                          '"tts_assemblyai":{"text":"same verbatim script, zero tags"},'
                          '"scenes":[{"scene":1,"visual":"image or clip direction","on_screen":"optional overlay only if requested","duration_s":3.0}]} — as many scenes as the script needs; duration_s must be a number in seconds (never a text instruction); every scene must carry a visual and timing direction.')
     if fmt in ("carousel", "carousel_1x1", "1x1"):

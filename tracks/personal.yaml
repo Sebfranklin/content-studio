@@ -10,7 +10,8 @@ mission:
   - 1-2 spotlight stats max
 stickman_ref:
   enabled: true
-  path: /data/home/workflow/content/assets/personal/stickman-ref.png
+  # repo-relative: resolves from this repo root on any machine
+  path: assets/personal/stickman-ref.png
 visual_modes:
   - clean_light
   - dark_amber

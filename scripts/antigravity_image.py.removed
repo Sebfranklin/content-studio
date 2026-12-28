@@ -12,7 +12,7 @@ history, no tools loop, no retries. The image joins the normal input_image_paths
 lane that design_html already feeds to the art director as a cover crop.
 
 Honesty rule: this Antigravity install currently exposes only text models
-(gemini-helium / gemini-4-hydrogen). Until an image model slug is configured
+(text models only). Until an image model slug is configured
 in config/models.yaml (antigravity_image.model), this lane fails closed with
 a clear error instead of burning tokens or pretending an image exists.
 

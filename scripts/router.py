@@ -6,7 +6,7 @@ Usage:
   route = resolve("draft")   # -> {base_url, model, api_key_env, effort}
 
 Why: writer.py used to hardcode three DeepSeek ids. A model change is now a YAML
-edit, and any OpenAI-compatible endpoint (Sail proxy, OpenRouter, a direct provider)
+edit, and any OpenAI-compatible endpoint (local proxy or a remote provider)
 can be named by adding a row. No Python edit to switch.
 
 Exit codes: none, this is a library.
@@ -28,11 +28,20 @@ def _parse_yaml_lite(path):
     out = {"default": {}, "tasks": {}, "providers": {}}
     section = None
     task = None
+    list_key = None  # the row a "  - item" line belongs to
     for raw in open(path, encoding="utf-8"):
         line = raw.rstrip("\n")
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         indent = len(line) - len(line.lstrip())
+        if line.strip().startswith("- ") and list_key is not None:
+            # block list item ("    - tokenharbor/x") under the row that opened it
+            row, key = list_key
+            if not isinstance(row.get(key), list):
+                row[key] = []
+            row[key].append(line.strip()[2:].strip().strip('"').strip("'"))
+            continue
+        list_key = None
         key, _, val = line.strip().partition(":")
         val = val.strip().strip('"').strip("'")
         if indent == 0:
@@ -48,14 +57,26 @@ def _parse_yaml_lite(path):
             task = key
             out["tasks"].setdefault(task, {})
         elif indent == 2 and section == "default":
-            out["default"][key] = val
+            if val == "":
+                list_key = (out["default"], key)
+            else:
+                out["default"][key] = val
         elif indent == 2 and section == "provider" and task:
-            out["providers"][task][key] = val
+            if val == "":
+                list_key = (out["providers"][task], key)
+            else:
+                out["providers"][task][key] = val
         elif indent >= 4 and task:
             if section == "tasks":
-                out["tasks"][task][key] = val
+                if val == "":
+                    list_key = (out["tasks"][task], key)
+                else:
+                    out["tasks"][task][key] = val
             elif section == "provider":
-                out["providers"][task][key] = val
+                if val == "":
+                    list_key = (out["providers"][task], key)
+                else:
+                    out["providers"][task][key] = val
     return out
 
 

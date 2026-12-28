@@ -413,7 +413,7 @@ def _render_and_send(session, brief, log_approved=True, note=""):
             _live(session, "Shorts pack failed: " + str(res.get("validation_errors") or res.get("error") or "")[:300])
             return False
         outdir = os.path.join(rdir, "shorts")
-        docs = [os.path.join(outdir, f) for f in ("videen_ops.json", "tts_gemini.txt", "tts_assemblyai.txt", "image_prompts.txt")
+        docs = [os.path.join(outdir, f) for f in ("videen_ops.json", "tts_style.txt", "tts_assemblyai.txt", "image_prompts.txt")
                 if os.path.isfile(os.path.join(outdir, f))]
         _send_docs(docs)
         send_msg(_caption_card(draft, track, brief)[:1200])
@@ -491,7 +491,7 @@ def send_flow_prompts(session, brief):
     lines.extend(prompts[:12])
     if "stickman" in visual:
         lines.append("Stickman mode is ON: attach assets/personal/stickman-ref.png as reference.")
-    lines.append("Generate in Google Flow manually, or ask T3 Code + box MCP to save images into runs/" + rid + "/input/.")
+    lines.append("Generate via the google-flow skill (local headed Chromium/CDP) and save images into runs/" + rid + "/input/.")
     send_msg("\n".join(lines)[:3800])
 
 def do_swap(session):

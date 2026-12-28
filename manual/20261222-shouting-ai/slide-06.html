@@ -1,0 +1,58 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box} body{margin:0;background:#111}
+.slide{width:1080px;height:1080px;position:relative;overflow:hidden;margin:0 auto 24px;font-family:'Work Sans',sans-serif}
+.k{position:absolute;top:64px;left:72px;font-size:22px;letter-spacing:4px;font-weight:700}
+.pill{position:absolute;top:64px;right:72px;border:2px solid currentColor;border-radius:999px;padding:10px 22px;font-size:20px;font-weight:700}
+.h{position:absolute;left:72px;right:72px;font-family:'Anton','Work Sans',sans-serif;line-height:1.02}
+.s{position:absolute;left:72px;right:72px;font-size:33px;line-height:1.35}
+.n{position:absolute;bottom:60px;left:72px;font-size:20px;opacity:.8}
+.sw{position:absolute;bottom:60px;right:72px;font-size:20px;font-weight:700}
+.rule{position:absolute;left:72px;width:120px;height:8px;border-radius:4px}
+.cover{position:absolute;inset:0;background-size:cover;background-position:center}
+.shade{position:absolute;inset:0}
+.art{position:absolute}
+/* 1 hook photo */
+.s1{color:#fff}.s1 .shade{background:linear-gradient(180deg,rgba(10,10,14,.72) 0%,rgba(10,10,14,.25) 45%,rgba(10,10,14,.82) 100%)}
+.s1 .k{color:#e8b64c}.s1 .h{top:250px;font-size:104px;text-shadow:0 4px 24px rgba(0,0,0,.5)}
+.s1 .s{top:700px;text-shadow:0 2px 12px rgba(0,0,0,.7)}.s1 .rule{top:665px;background:#e8b64c}
+/* 2 specific photo */
+.s2{color:#fff}.s2 .shade{background:linear-gradient(180deg,rgba(20,16,8,.78) 0%,rgba(20,16,8,.30) 45%,rgba(20,16,8,.88) 100%)}
+.s2 .k{color:#ffd98a}.s2 .h{top:240px;font-size:96px;text-shadow:0 4px 24px rgba(0,0,0,.55)}
+.s2 .rule{top:560px;background:#ffd98a}.s2 .s{top:600px;text-shadow:0 2px 12px rgba(0,0,0,.7)}
+.s2 .box{position:absolute;left:72px;right:72px;top:760px;background:rgba(255,253,248,.96);color:#1e293b;border-radius:20px;padding:24px 30px;font-size:30px;line-height:1.4}
+.s2 .box b{color:#b07d2b}
+/* 3 context - rich SVG */
+.s3{background:#2a1c07;color:#f6efe2}.s3 .k{color:#e8b64c}.s3 .h{top:190px;font-size:88px}.s3 .rule{top:500px;background:#e8b64c}
+.s3 .s{top:545px}.s3 .art{left:72px;right:72px;top:640px}
+.s3 .chips{display:flex;gap:16px;margin-top:36px}.s3 .chip{border:2px solid #e8b64c;border-radius:999px;padding:12px 22px;font-size:24px;font-weight:700}
+/* 4 example split */
+.s4{background:#f6efe2;color:#1e293b}.s4 .k{color:#b07d2b}.s4 .h{top:170px;font-size:86px}
+.s4 .bad{position:absolute;left:72px;top:500px;width:440px;background:#fbe4e4;border:3px solid #b91c1c;border-radius:20px;padding:28px;font-size:28px;line-height:1.45}
+.s4 .good{position:absolute;right:72px;top:500px;width:440px;background:#e2f4e7;border:3px solid #15803d;border-radius:20px;padding:28px;font-size:28px;line-height:1.45}
+.s4 .s{top:850px;font-size:30px}
+/* 5 steps - SVG staircase */
+.s5{background:#fffdf8;color:#12141a}.s5 .k{color:#b07d2b}.s5 .h{top:170px;font-size:86px}.s5 .rule{top:460px;background:#b07d2b}
+.s5 .steps{position:absolute;left:72px;right:72px;top:520px}
+.s5 .step{display:flex;gap:20px;align-items:center;margin-bottom:24px;font-size:33px;font-weight:600}
+.s5 .num{width:58px;height:58px;border-radius:50%;background:#12141a;color:#f6efe2;display:flex;align-items:center;justify-content:center;font-size:27px;font-weight:800;flex:none}
+/* 6 close split gold */
+.s6{color:#12141a}.s6 .left{position:absolute;left:0;top:0;width:54%;height:100%;background:#f6efe2}
+.s6 .right{position:absolute;right:0;top:0;width:46%;height:100%;background:#12141a}
+.s6 .k{color:#b07d2b}.s6 .h{top:250px;font-size:104px}
+.s6 .four{display:flex;flex-wrap:wrap;gap:14px;position:absolute;left:72px;top:600px;width:460px}
+.s6 .w{background:#12141a;color:#f6efe2;border-radius:14px;padding:16px 24px;font-size:27px;font-weight:800}
+.s6 .s{top:830px;left:72px;right:72px;font-size:30px}
+.s6 .big{position:absolute;right:60px;top:300px;width:340px}
+</style></head><body>
+<div class="slide s6"><div class="left"></div><div class="right"></div>
+<div class="k">THE WHOLE TRICK</div>
+<div class="h">CLEAR IS KIND.</div>
+<div class="big"><svg width="340" height="300" viewBox="0 0 340 300">
+<path d="M170 20 L320 270 L20 270 Z" fill="none" stroke="#e8b64c" stroke-width="10" stroke-linejoin="round"/>
+<path d="M170 90 L250 235 L90 235 Z" fill="#f6efe2"/>
+<circle cx="170" cy="180" r="34" fill="#12141a"/><text x="170" y="196" text-anchor="middle" font-size="44" font-weight="800" fill="#e8b64c" font-family="Work Sans">4</text>
+</svg></div>
+<div class="four"><div class="w">SPECIFIC</div><div class="w">CONTEXT</div><div class="w">EXAMPLE</div><div class="w">STEPS</div></div>
+<div class="s">Four sentences. That’s it.<br>Detail beats volume — every time.</div>
+<div class="n" style="color:#f6efe2">6 / 6 · @thefranklinseb</div></div>
+</body></html>

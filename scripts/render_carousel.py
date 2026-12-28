@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-WORK_TMP = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tmp")
+# ROOT is this repo. Two dirname()s worked before the 2026-12-28 split, when the
+# file sat one level deeper; after the split they landed on /data/home/tmp.
+WORK_TMP = os.path.join(ROOT, "tmp")
 CHROME_PROFILE = os.path.join(WORK_TMP, "chrome-profile")
 if HERE not in sys.path:
     sys.path.insert(0, HERE)

@@ -270,9 +270,11 @@ def show_box(session, brief, note=""):
 
 
 def _clean_tmp():
-    tmp = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tmp")
-    # HERE is scripts dir
-    tmp = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tmp")
+    # This module is disabled at import (raises ImportError above), so nothing
+    # here runs; the path is computed from __file__ rather than ROOT because the
+    # star import that defines ROOT is below the guard. Two dirname()s from
+    # scripts/ui.py are this repo's root; tmp/ is created there by the render
+    # scripts, so on a fresh checkout this is a missing directory and frees 0.
     tmp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tmp")
     freed = 0
     removed = []

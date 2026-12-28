@@ -22,8 +22,11 @@ def test_design_system_has_no_house_palette_or_cap():
 def test_design_count_follows_brief_and_draft():
     captured = {}
     def fake_call(system, user, **kw):
-        captured["tail"] = json.loads(user)
-        n = captured["tail"].get("slide_count")
+        payload = json.loads(user)
+        # Only the design call carries slide_count; the critic call after it does not.
+        if "slide_count" in payload:
+            captured["tail"] = payload
+        n = payload.get("slide_count")
         n = n if isinstance(n, int) else 3
         slides = "".join(f'<div class="slide" id="s{i}" data-name="s{i}" style="width:1080px;height:1350px"><p>{i}</p></div>' for i in range(1, n + 1))
         return ("<!doctype html><html><body>" + slides + "</body></html>", {"model": "test", "tier": "asap"})
@@ -116,7 +119,10 @@ def test_range_count_scales_budget():
     # simulate design_html budget logic via generate_design monkeypatch
     captured = {}
     def fake_call(system, user, **kw):
-        captured["tail"] = json.loads(user); captured["max_tokens"] = kw.get("max_tokens")
+        payload = json.loads(user)
+        # Only the design call carries slide_count; the critic call after it does not.
+        if "slide_count" in payload:
+            captured["tail"] = payload; captured["max_tokens"] = kw.get("max_tokens")
         return ("<!doctype html><html><body><div class=\"slide\" id=\"s1\"></div></body></html>", {"model": "test", "tier": "asap"})
     orig = design_html.writer.call_sail; design_html.writer.call_sail = fake_call
     rid = "__test_range_" + str(os.getpid()); rdir = os.path.join(design_html.ROOT, "runs", rid); os.makedirs(rdir, exist_ok=True)
@@ -194,7 +200,10 @@ def test_long_scene_duration_not_clamped_and_cap_opt_in():
 def test_x_thread_explicit_count_and_auto_tweets():
     captured = {}
     def fake_call(system, user, **kw):
-        captured["tail"] = json.loads(user)
+        payload = json.loads(user)
+        # Only the design call carries slide_count; the critic call after it does not.
+        if "slide_count" in payload:
+            captured["tail"] = payload
         return ("<!doctype html><html><body><div class=\"slide\" id=\"s1\"></div></body></html>", {"model": "t", "tier": "asap"})
     orig = design_html.writer.call_sail; design_html.writer.call_sail = fake_call
     rid = "__test_x_" + str(os.getpid()); rdir = os.path.join(design_html.ROOT, "runs", rid); os.makedirs(rdir, exist_ok=True)

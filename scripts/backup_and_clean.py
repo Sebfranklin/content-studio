@@ -3,7 +3,8 @@
 
 Usage: backup_and_clean.py --run-id ID [--dry-run] [--keep-scratch]
 Remote: dropbox:content-pipeline/YYYY-MM-DD/<id>/
-Deletes ONLY /data/home/workflow/tmp/<id>/ after every upload exits 0.
+Deletes ONLY this repo's tmp/<id>/ (resolved from __file__, so it follows the
+repo) after every upload exits 0.
 Exit 0 ok, 1 upload/collect error.
 """
 import argparse, glob, json, os, shutil, subprocess, sys
@@ -11,7 +12,10 @@ from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-WORK_TMP = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tmp")
+# ROOT is this repo. Before the 2026-12-28 split the file sat one level
+# deeper, so two dirname()s landed on the repo; after the split they landed
+# on /data/home and the cleanup looked in a tmp/ that is not this repo's.
+WORK_TMP = os.path.join(ROOT, "tmp")
 REMOTE_ROOT = "dropbox:content-pipeline"
 
 

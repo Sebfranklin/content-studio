@@ -1,0 +1,72 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box} body{margin:0;background:#111}
+.slide{width:1080px;height:1080px;position:relative;overflow:hidden;margin:0 auto 24px;font-family:'Work Sans',sans-serif;color:#111}
+.display{font-family:'Anton','Bebas Neue',sans-serif;line-height:.98;text-transform:uppercase}
+.tag{display:inline-block;background:#111;color:#FFD400;font-weight:800;font-size:23px;letter-spacing:2px;padding:10px 18px;border-radius:999px}
+.foot{position:absolute;left:64px;bottom:56px;font-size:23px;font-weight:700;opacity:.85}
+.next{position:absolute;right:64px;bottom:52px;background:#111;color:#fff;font-weight:800;font-size:22px;padding:10px 18px;border-radius:999px}
+.hl{background:#FFD400;padding:0 14px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.card{background:#fff;border:4px solid #111;border-radius:28px;box-shadow:14px 14px 0 #111}
+.bubble{font-size:32px;line-height:1.35;font-weight:600}
+.small{font-size:26px;line-height:1.4}
+/* 1 */
+.s1{background:#111;color:#fff}
+.s1 .tag{position:absolute;top:64px;left:64px;background:#FFD400;color:#111;transform:rotate(-3deg)}
+.s1 .display{position:absolute;left:64px;top:170px;font-size:128px;width:920px}
+.s1 .display .hl{color:#111}
+.s1 .chat{position:absolute;left:190px;top:560px;width:700px;transform:rotate(-2deg);padding:34px 38px}
+.s1 .who{font-size:22px;font-weight:800;letter-spacing:2px;color:#b91c1c;margin-bottom:14px}
+.s1 .bubble{font-size:36px}
+.s1 .x{position:absolute;right:-26px;top:-26px;width:84px;height:84px;border-radius:50%;background:#FF3B30;color:#fff;border:4px solid #111;font-size:52px;font-weight:900;display:flex;align-items:center;justify-content:center;transform:rotate(8deg)}
+.s1 .sub{position:absolute;left:64px;top:945px;font-size:30px;font-weight:700;color:#FFD400}
+/* 2 */
+.s2{background:#F7F3E8}
+.s2 .display{position:absolute;left:64px;top:150px;font-size:112px;width:900px}
+.s2 .polaroid{position:absolute;right:56px;top:430px;width:430px;background:#fff;border:4px solid #111;padding:16px 16px 52px;transform:rotate(4deg);box-shadow:14px 14px 0 #111}
+.s2 .polaroid img{width:100%;height:300px;object-fit:cover;display:block;border:3px solid #111}
+.s2 .polaroid div{font-weight:800;font-size:24px;margin-top:14px;text-align:center}
+.s2 .prompt{position:absolute;left:64px;top:640px;width:560px;padding:32px 36px;transform:rotate(-1deg)}
+.s2 .prompt .who{color:#067647;font-weight:800;letter-spacing:2px;font-size:22px;margin-bottom:12px}
+.s2 .sub{position:absolute;left:64px;top:1000px;font-size:28px;font-weight:800}
+/* 3 */
+.s3{background:#FFD400}
+.s3 .display{position:absolute;left:64px;top:140px;font-size:112px;width:930px}
+.s3 .rows{position:absolute;left:64px;right:64px;top:500px}
+.s3 .row{display:flex;gap:24px;align-items:center;background:#fff;border:4px solid #111;border-radius:24px;box-shadow:10px 10px 0 #111;padding:26px 30px;margin-bottom:26px}
+.s3 .row:nth-child(1){transform:rotate(-1.2deg)} .s3 .row:nth-child(2){transform:rotate(1deg)} .s3 .row:nth-child(3){transform:rotate(-.6deg)}
+.s3 .n{font-family:'Anton',sans-serif;font-size:54px;background:#111;color:#FFD400;border-radius:16px;padding:8px 20px;flex:none}
+.s3 .row b{font-size:36px;display:block;line-height:1.05}
+.s3 .row span{font-size:27px;font-weight:600;opacity:.85}
+/* 4 */
+.s4{background:#111;color:#fff}
+.s4 .display{position:absolute;left:64px;top:130px;font-size:104px;width:950px}
+.s4 .bad{position:absolute;left:64px;top:470px;width:440px;background:#2b1414;color:#ffd7d2;border:4px solid #FF3B30;border-radius:28px;padding:32px;transform:rotate(-2deg)}
+.s4 .good{position:absolute;right:64px;top:470px;width:440px;background:#0f2b1d;color:#d6ffe8;border:4px solid #00C853;border-radius:28px;padding:32px;transform:rotate(2deg)}
+.s4 .lab{font-weight:900;letter-spacing:2px;font-size:24px;margin-bottom:16px}
+.s4 .bad .lab{color:#ff8a80}.s4 .good .lab{color:#69f0ae}
+.s4 .bubble{font-size:33px}
+.s4 .sub{position:absolute;left:64px;right:64px;top:930px;font-size:32px;font-weight:800;color:#FFD400;text-align:center}
+/* 5 */
+.s5{background:#F7F3E8}
+.s5 .display{position:absolute;left:64px;top:140px;font-size:104px;width:950px}
+.s5 .steps{position:absolute;left:64px;top:520px;width:760px}
+.s5 .step{display:flex;gap:22px;align-items:flex-start;background:#fff;border:4px solid #111;border-radius:24px;box-shadow:10px 10px 0 #111;padding:26px 30px;margin-bottom:24px}
+.s5 .step:nth-child(1){transform:rotate(-1deg)} .s5 .step:nth-child(2){transform:rotate(.8deg);margin-left:70px} .s5 .step:nth-child(3){transform:rotate(-.5deg);margin-left:140px}
+.s5 .num{font-family:'Anton',sans-serif;font-size:48px;background:#FFD400;border:3px solid #111;border-radius:50%;width:72px;height:72px;flex:none;display:flex;align-items:center;justify-content:center}
+.s5 .step b{font-size:34px;display:block;line-height:1.1}
+.s5 .step span{font-size:26px;font-weight:600;opacity:.8}
+.s5 .arrow{position:absolute;right:90px;top:560px;font-family:'Anton',sans-serif;font-size:72px;transform:rotate(18deg)}
+/* 6 */
+.s6{background:#FFD400;text-align:left}
+.s6 .display{position:absolute;left:64px;top:190px;font-size:150px;width:950px}
+.s6 .sub{position:absolute;left:64px;top:560px;font-size:40px;font-weight:800;line-height:1.3;width:840px}
+.s6 .pills{position:absolute;left:64px;top:720px;display:flex;gap:18px}
+.s6 .pill{background:#111;color:#fff;font-family:'Anton',sans-serif;font-size:38px;padding:18px 28px;border-radius:999px;letter-spacing:1px}
+.s6 .pill:nth-child(odd){background:#fff;color:#111;border:4px solid #111}
+.s6 .foot2{position:absolute;left:64px;bottom:64px;font-size:26px;font-weight:800}
+</style></head><body>
+<div class="slide s6"><div class="display">CLEAR<br>IS KIND.</div>
+<div class="sub">Same AI. Two people.<br>One gets gold — <u>one gets garbage.</u></div>
+<div class="pills"><div class="pill">SPECIFIC</div><div class="pill">CONTEXT</div><div class="pill">EXAMPLE</div><div class="pill">STEPS</div></div>
+<div class="foot2">Detail beats volume. Every time. · 6 / 6</div></div>
+</body></html>
