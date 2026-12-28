@@ -294,6 +294,14 @@ divergences in the old tree:
 | The old tree's `seed_master.py` pointed `OUT_DEFAULT` at the symlink, `lead_run.py` did not create `trixel-data`, and `prospect_history.py` ignored `TRIXEL_HOME` | all three now match `trixel-leads`: resolved path, directory creation, same env-var lookup |
 | The trigger check reads the two files, not the deployed worker | stated in the header; the NOTE is the visible form of that gap |
 
+Round 13's review found two more gaps in the checker and two in the old tree:
+
+| Finding | Fix |
+|---|---|
+| The checker expanded `$HOME/` and `~/` but not `${HOME}/`, and counted the interpreter twice when cron already named it | `${HOME}/` is expanded now and the interpreter is appended only when the scan missed it; 41 paths checked, one interpreter line |
+| The old tree's `lead_common.py` hardcoded `/data/home/trixel-data`, so with `TRIXEL_DATA` or `TRIXEL_HOME` set it and `trixel-leads` wrote different files | it reads the same env seam as `paths.py`; proved both ways |
+| `seed_master.py`'s docstring still promised the old path | says the resolved path |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 
