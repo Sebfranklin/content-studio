@@ -103,8 +103,11 @@ working.
 ## Rollback, as copy-paste
 
 ```bash
-# the old repo is already whole: nothing to restore, it never lost a file
-cd /data/home/workflow && git checkout -- .          # undo any local noise
+# the old repo is already whole: nothing to restore, it never lost a file.
+# Do NOT run `git checkout .` in workflow while the split is live: it would put
+# leads_master.csv back as a real file beside the one in /data/home/trixel-data,
+# which is two masters. Restore a single file by name instead:
+cd /data/home/workflow && git checkout -- <one/path>
 # a re-pointed unit
 cp /data/home/.cache/split/units-backup/content-bot.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user restart content-bot.service
