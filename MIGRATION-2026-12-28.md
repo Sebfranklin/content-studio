@@ -184,7 +184,7 @@ Round 2 checked those fixes and found three more, all fixed:
 | The crontab skip treated any `state.json` as success, so a crashed morning run would have cost the day its only run | the guard moved into `lead_run.py` and reads `finished_at`: finished → skip, crashed → continue |
 | The guard existed only in cron; the `/cron` endpoint and the `/leads` button launched unguarded | one guard in `lead_run.py`, which all three callers run through |
 | `wrangler.toml` says Mon/Wed while the deployment fires daily, so throwing on an unknown trigger would have failed five days in seven | `worker.js` accepts both strings and throws only on a genuinely unknown one |
-| The note's secrets row matched itself (`thk_live` appears in its own text), so the documented command could never pass | the literal is written `thk_liv[e]` |
+| The note's secrets row matched itself, because the token it greps for appeared in its own text, so the documented command could never pass | the token is written with a character class (`thk_liv` + `[e]`) so the row cannot match itself |
 | The note said "unchanged" about the worker while also describing changing it; the old tree's file count was quoted from memory | both corrected with measured numbers |
 
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
