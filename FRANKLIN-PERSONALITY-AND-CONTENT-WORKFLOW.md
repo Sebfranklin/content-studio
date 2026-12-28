@@ -217,7 +217,7 @@ Prices and inclusions must match the service catalog. If the work is custom, say
 
 ## 8. Current content workflow
 
-Root folder: `/data/home/workflow/content`
+Root folder: `/data/home/content-studio`
 
 This is a chat-first workflow. Work happens in T3 Code. Telegram is notification only. The old Telegram content flow, bot server, worker, and button state must not be used.
 
@@ -236,7 +236,7 @@ This is a chat-first workflow. Work happens in T3 Code. Telegram is notification
 ### 8.2 Commands
 
 ```bash
-cd /data/home/workflow/content
+cd /data/home/content-studio
 
 python3 scripts/studio.py suggest personal 2
 python3 scripts/studio.py new --track personal --slot 2 --idea "..." --format x_post
@@ -302,21 +302,21 @@ A run folder can hold:
 
 ## 11. Sources consolidated
 
-- `/data/home/workflow/content/tracks/personal.yaml`
-- `/data/home/workflow/content/tracks/trixel.yaml`
-- `/data/home/workflow/content/tracks/personal.palette.yaml`
-- `/data/home/workflow/content/tracks/trixel.palette.yaml`
-- `/data/home/workflow/content/schedule.yaml`
-- `/data/home/workflow/content/skill/SKILL.md`
-- `/data/home/workflow/content/scripts/writer.py`
-- `/data/home/workflow/content/scripts/studio.py`
-- `/data/home/workflow/content/scripts/qa_gate.py`
-- `/data/home/workflow/content/scripts/history.py`
-- `/data/home/workflow/content/recipes/`
-- `/data/home/workflow/content/state/personal/history.jsonl`
-- `/data/home/workflow/content/state/trixel/history.jsonl`
-- `/data/home/workflow/content/state/suggestions.json`
-- `/data/home/workflow/content/manual/20261222-shouting-ai/v6/PLAN.md`
+- `/data/home/content-studio/tracks/personal.yaml`
+- `/data/home/content-studio/tracks/trixel.yaml`
+- `/data/home/content-studio/tracks/personal.palette.yaml`
+- `/data/home/content-studio/tracks/trixel.palette.yaml`
+- `/data/home/content-studio/schedule.yaml`
+- `/data/home/content-studio/skill/SKILL.md`
+- `/data/home/content-studio/scripts/writer.py`
+- `/data/home/content-studio/scripts/studio.py`
+- `/data/home/content-studio/scripts/qa_gate.py`
+- `/data/home/content-studio/scripts/history.py`
+- `/data/home/content-studio/recipes/`
+- `/data/home/content-studio/state/personal/history.jsonl`
+- `/data/home/content-studio/state/trixel/history.jsonl`
+- `/data/home/content-studio/state/suggestions.json`
+- `/data/home/content-studio/manual/20261222-shouting-ai/v6/PLAN.md`
 - `/data/home/workflow/rules/global.md`
 - `/data/home/workflow/rules/areas/personal.md`
 - `/data/home/workflow/rules/areas/trixeltech.md`

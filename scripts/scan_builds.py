@@ -13,6 +13,8 @@ REPOS = {
     "gospel": "/data/home/gospel",
     "gospel-ui": "/data/home/gospel-ui",
     "workflow": "/data/home/workflow",
+    "content-studio": "/data/home/content-studio",
+    "trixel-leads": "/data/home/trixel-leads",
     "trixelleads": "/data/home/trixelleads",
     "theimeldabrand": "/data/home/theimeldabrand",
     "your-setup": "/data/home/your-setup",

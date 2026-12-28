@@ -5,7 +5,7 @@ description: Use when Franklin wants to create, research, write, check, render, 
 
 # Content studio
 
-Work in `/data/home/workflow/content`. Use one helper: `python3 scripts/studio.py ...`.
+Work in `/data/home/content-studio`. Use one helper: `python3 scripts/studio.py ...`.
 Telegram is notification-only: it sends posting-time reminders and short replies, it does not carry work. Content work happens in T3 Code via `studio.py`. There are no buttons, sessions or shared brief files.
 
 ## Flow

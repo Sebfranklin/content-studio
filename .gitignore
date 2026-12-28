@@ -1,4 +1,4 @@
-runs/
-tmp/
-state/
+/runs
+/tmp
+/state
 __pycache__/

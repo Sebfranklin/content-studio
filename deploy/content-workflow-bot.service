@@ -4,8 +4,8 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/data/home/workflow/content
-ExecStart=/usr/bin/python3 /data/home/workflow/content/scripts/content_bot.py serve
+WorkingDirectory=/data/home/content-studio
+ExecStart=/usr/bin/python3 /data/home/content-studio/scripts/content_bot.py serve
 Environment=PYTHONUNBUFFERED=1
 Restart=always
 RestartSec=3
