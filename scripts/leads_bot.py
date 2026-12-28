@@ -244,7 +244,7 @@ def _worker(cmd, target, start_mid, before_ids, usage_before, day, city="", nich
             f"Tiers: A {tiers['A']} / B {tiers['B']} / C {tiers['C']}",
             f"ig_pending: {ig_pending} · errors: {errs}",
             f"Sources: tinyfish {src['tinyfish']} · osm {src['osm']} · serper {src['serper']} · exa {src['exa']}",
-            f"Drafts: {drafts_pass} pass · Sail {usage_after.get('tier', 'flex')}: "
+            f"Drafts: {drafts_pass} pass · {usage_after.get('model', '')}: "
             f"{ud['prompt_tokens']}p/{ud['cached_tokens']}c/{ud['completion_tokens']}o · "
             f"{int(ud['latency_ms_total'] / 1000)}s · {ud['calls']} calls",
             f"Master: {len(rows)} rows · {cols} cols",

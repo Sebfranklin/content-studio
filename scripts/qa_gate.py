@@ -2,8 +2,10 @@
 """qa_gate.py - zero-token deterministic QA linter for content drafts.
 
 Usage:
-  qa_gate.py --draft 04_draft.json --facts 02_facts.json [--track personal|trixel] [--auto-rewrite]
-Outputs JSON to stdout; writes 05_qa.json beside draft when --auto-rewrite/--save.
+  qa_gate.py --draft 04_draft.json --facts 02_facts.json [--track personal|trixel] [--auto-rewrite | --no-llm]
+Outputs JSON to stdout and writes 05_qa.json beside the draft. --auto-rewrite asks a
+model to fix the failures; --no-llm refuses that call so a driving agent can answer
+the failures itself (the two flags are mutually exclusive).
 Exit 0 pass, 1 fail.
 """
 import argparse, json, os, re, subprocess, sys
@@ -411,7 +413,10 @@ def main():
     ap.add_argument("--draft", required=True)
     ap.add_argument("--facts", default="")
     ap.add_argument("--track", default="")
-    ap.add_argument("--auto-rewrite", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--auto-rewrite", action="store_true")
+    mode.add_argument("--no-llm", action="store_true",
+                      help="never call a model: report the failures instead of rewriting")
     a = ap.parse_args()
     wrapper = json.load(open(a.draft, encoding="utf-8"))
     draft = wrapper.get("draft", wrapper) if isinstance(wrapper, dict) else {}
@@ -427,7 +432,11 @@ def main():
     if _base and (re.match(r"^\d{8}-", _base)
                   or os.path.abspath(os.path.dirname(rdir)) == _runs_root):
         run_id = _base
-    if not res["passed"] and a.auto_rewrite:
+    if not res["passed"] and a.no_llm:
+        # A driving agent answers the failures itself; no provider is touched.
+        res["no_llm"] = True
+        res["warnings"].append("no-llm: rewrite skipped, fix the failures and submit the draft again")
+    elif not res["passed"] and a.auto_rewrite:
         try:
             res = auto_rewrite(a.draft, wrapper, draft, facts, res, track, run_id)
         except Exception as e:

@@ -106,3 +106,50 @@ For the complete current rules — storytelling/critic loop, platform checkers, 
 - Derive cues from final script word timestamps; never hardcode sound IDs or one music track.
 - Use free sources (Mixkit direct WAV/MP3, or the Cinetic sfx catalogue), record licence beside each file, mix with ffmpeg adelay/amix, verify levels; state if not auditioned by ear.
 - Republishing here.now can create a new URL; always verify and return the newest link.
+
+## New video workflow (Dec 2026, from the Build the Tools run)
+
+- Picture count follows the spoken phrase: one picture per short spoken idea, about 40-60 shots/cuts per 80 seconds (1-2 seconds each). Cut on meaning, never on equal timers or irrelevant filler.
+- Before generating pictures, the critic reads the shot list once (spoken line <-> picture prompt) and flags any mismatch; after pictures exist, one batch meaning check with an image-reading model when available, regenerate only flagged shots.
+- Fact-check critic before script lock: every historical, biblical and statistical claim needs a named source; overclaims are rewritten to what the source says.
+- Picture source: **Google Flow is the default** — `google-flow` skill, local headed Chromium/CDP on `Xvnc :2` with profile `/data/home/.config/chromium-aistudio`, never `--headless=new`, Nano Banana 2.1 (the newer model hits limits early; stay on 2.1); upload the stickman reference once, stay in the same project so each new image references the previous one, save full-size images into `runs/<id>/input/`. **No picture API is called for a normal post.**
+- Picture source, on demand only: when Franklin asks for it *and* the brief carries `--image "<brief>"`, `studio.py render` generates the picture through Cloudflare Workers AI (`cloudflare_image.py`, default `@cf/black-forest-labs/flux-1-schnell`, ~1024 px JPEG in about a second). Never pass `--image` for a standing deck: it spends image credits.
+- Voice: `aai-irwin` at lively natural pace; if slow, 1.2x with ffmpeg `atempo`; adjust (1.27x was used after emotional pauses) to land about 170-200 wpm and record the wpm. Add emotion through TTS text punctuation and CAPITALISED stress words (AssemblyAI prompting guide), keep normal case in the display script/captions. Rerun STT and recut after any voice/speed change.
+- Captions: align STT timings to script spelling; hashtags on a second line so the hook line clears the 100-char fold.
+- Delivery: each visible revision goes to a fresh folder/new here.now URL, page has a direct MP4 download button plus pack and preview; verify 200 and state 24h expiry.
+- Code wiring stays untouched until the skill rules pass an end-to-end run and Franklin permits it.
+
+### Image route fallback + code helpers (Dec 2026)
+- Primary image route: `google-flow` (Flow is the default picture route; Cloudflare Workers AI only when a brief passes `--image`), Nano Banana 2.1, 9:16, 1 output. Antigravity was removed on 2026-12-27: its model lane never worked on this install (text-only models) and the binary stays only for the profile. If Nano Banana 3 does not work (`Something went wrong`, quota, error card), switch to Nano Banana 2.1 immediately (Franklin, 2026-12-27; P-46). If Nano Banana 2.1 itself returns "Something went wrong", try once later; if still down, stop and ask Franklin for the route. Do NOT use MiniMax for images again (Franklin, 2026-12-24). Monid's Nano Banana 2.1 endpoint is ~$0.034 at 1K if Franklin permits.
+- High-resolution low-data encode: use `scripts/encode_video.py --video render.mp4 --audio mix.wav --out main.mp4 --codec hevc --crf 28 --preset medium`. Measured: 55s 1080x1920 HEVC CRF 28 = 4.6 MB at SSIM 0.994 vs the H.264 render; H.264 720p fallback 6.5 MB; AV1 CRF 34 5.3 MB. Deliver HEVC main + H.264 fallback + 240p preview.
+- Visual inspection: `scripts/visual_check.py --run-id RUN_ID` runs Cactus Mirage locally (~0.9s/image) into `shorts/visual_report.md`. Mirage reads real photos/UI/OCR reasonably but hallucinates on stylised 3D renders (called a phone lens a speaker), so treat it as a hint only; the text shot-list critic stays the authority unless a human or stronger vision model verifies.
+- here.now state is keyed by the directory argument (relative name such as `deliver_new`), so a second run using the same folder name overwrites the first site. Use a unique folder name per run (for example `mirage-4b37`).
+
+## Two ways to run it (any model, any harness)
+
+The studio is a sequence of **decided steps**. Nothing about a model or a vendor lives in the code: `scripts/studio.py` writes nothing itself when you supply the thinking, and it never learns which model you are.
+
+**Lane 1 — a driving agent writes, studio.py enforces (no provider needed).**
+
+```bash
+python3 scripts/studio.py new --track personal --slot 2 --idea "..." --format carousel
+python3 scripts/research.py --run-id RUN --external-facts facts.json     # rows you gathered
+python3 scripts/studio.py hooks  RUN --external-hooks hooks.json         # your 3 hooks
+python3 scripts/studio.py draft  RUN --external-draft draft.json --no-llm
+python3 scripts/studio.py render RUN --external-design design.html
+```
+
+`facts.json` is `[{title,url,snippet,date}]`; `hooks.json` is `[{hook,label,why,keywords,facts:[{claim,url,date}]}]` (a citation whose URL is not in `02_facts.json` is dropped); `draft.json` is the same schema the writer returns; `design.html` must have one `<div class="slide">` per slide (the renderer reads `<div>`, not `<section>`). `--no-llm` makes QA report failures instead of asking a model to fix them. A run is provably model-free when `runs/RUN/usage.json` is absent.
+
+**Lane 2 — a model writes through the router (change a YAML row, no Python edit).**
+
+```bash
+python3 scripts/studio.py new --track personal --slot 1 --idea "..." --model tokenharbor/mimo-v2.6-flash:free
+python3 scripts/studio.py hooks RUN           # uses brief.json model, else config/models.yaml
+```
+
+`config/models.yaml` holds the ladder: `default`/`tasks` per job, and named provider blocks (`tokenharbor`, `sail`). `--model provider/name` or `--model name` wins for that run and is recorded in `brief.json`.
+
+**Research is a ladder, not a vendor.** `config/models.yaml` → `tasks.research.providers: "tinyfish,exa"` (or `RESEARCH_PROVIDERS=exa`). `tinyfish` is free through `monid run -p tinyfish -e /free/search` (150 URLs/min, 1000/day, $0/call); `--fetch N` adds page text from `/free/fetch` (body field `-i '{"urls":[...]}'`, not `--query`); `exa` is the paid second. All providers return `{title,url,snippet,date}`, so QA and the fact checker never learn a vendor name.
+
+**Never hand-build the slides.** The gates are real: duplicate check on the hook, QA on the draft, render QA on the PNGs, and the history log marks `approved` only after a successful render.

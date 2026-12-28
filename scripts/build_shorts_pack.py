@@ -2,7 +2,7 @@
 """build_shorts_pack.py - build a Videen shorts-only pack from 04_draft.json.
 
 Usage: build_shorts_pack.py --run-id ID [--synth-aai]
-Writes runs/<id>/shorts/{videen_ops.json,tts_gemini.txt,tts_assemblyai.txt,image_prompts.txt}
+Writes runs/<id>/shorts/{videen_ops.json,tts_style.txt,tts_assemblyai.txt,image_prompts.txt}
 Clean Videen-ready pack only. No FFmpeg slideshow preview.
 Exit 0 ok/valid, 1 validation or build failure.
 """
@@ -401,7 +401,7 @@ def main():
     os.makedirs(outdir, exist_ok=True)
     write_json(os.path.join(outdir, "videen_ops.json"), pack)
     # TTS files
-    tg = draft.get("tts_gemini") or {}
+    tg = draft.get("tts_style") or draft.get("tts_assemblyai") or {}
     style = str(tg.get("style") or "Warm, grounded, steady pace.")
     text = str(tg.get("text") or draft.get("script") or "")
     if count_tags(text) > 6:
@@ -411,7 +411,7 @@ def main():
             seen[0] += 1
             return m.group(0) if seen[0] <= 6 else ""
         text = re.sub(r"<[^>]+>", cap, text)
-    write_text(os.path.join(outdir, "tts_gemini.txt"), f"Style: {style}\nText: {text.strip()}\n")
+    write_text(os.path.join(outdir, "tts_style.txt"), f"Style: {style}\nText: {text.strip()}\n")
     aai = (draft.get("tts_assemblyai") or {}).get("text") or clean_aai_text(text)
     aai_clean = clean_aai_text(aai)
     write_text(os.path.join(outdir, "tts_assemblyai.txt"), aai_clean + "\n")

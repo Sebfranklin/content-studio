@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1080, initial-scale=1">
+<title>Shouting at the AI doesn't make it any better — v5</title>
+<style>
+  @font-face {
+    font-family: "C059";
+    src: url("fonts/C059-Roman.otf") format("opentype");
+    font-weight: 400;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "C059";
+    src: url("fonts/C059-Bold.otf") format("opentype");
+    font-weight: 700;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "C059";
+    src: url("fonts/C059-Italic.otf") format("opentype");
+    font-weight: 400;
+    font-style: italic;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "Nimbus Narrow";
+    src: url("fonts/NimbusSansNarrow-Bold.otf") format("opentype");
+    font-weight: 700;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "Nimbus Narrow";
+    src: url("fonts/NimbusSansNarrow-Regular.otf") format("opentype");
+    font-weight: 400;
+    font-style: normal;
+    font-display: block;
+  }
+
+  :root {
+    --paper: #EAF1F2;
+    --surface: #FCFEFE;
+    --ink: #0E1E28;
+    --muted: #41525D;
+    --red: #C2122E;
+    --teal: #0B5560;
+    --teal-wash: #D2E4E5;
+
+    --serif: "C059", "Source Serif 4", Georgia, serif;
+    --narrow: "Nimbus Narrow", "Nimbus Sans Narrow", Arial Narrow, sans-serif;
+
+    --m: 72px;
+    --display: 114px;
+    --h2: 84px;
+    --lead: 42px;
+    --body: 35px;
+    --note: 30px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #93A1A8;
+  }
+
+  body {
+    font-family: var(--serif);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  .slide {
+    width: 1080px;
+    height: 1080px;
+    padding: var(--m);
+    background: var(--paper);
+    position: relative;
+    overflow: hidden;
+    display: none;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .slide.active { display: flex; }
+
+  h1, h2, p { margin: 0; }
+  h1, h2 { text-wrap: balance; }
+  p { text-wrap: pretty; }
+
+  .headline {
+    font-weight: 700;
+    line-height: 1.02;
+    letter-spacing: -0.018em;
+  }
+  .h2 {
+    font-weight: 700;
+    font-size: var(--h2);
+    line-height: 1.05;
+    letter-spacing: -0.015em;
+  }
+  .lead {
+    font-size: var(--lead);
+    line-height: 1.4;
+    letter-spacing: -0.004em;
+  }
+  .note {
+    font-style: italic;
+    font-size: var(--note);
+    line-height: 1.32;
+    color: var(--muted);
+  }
+  .narrow { font-family: var(--narrow); }
+
+  /* hand-drawn proofreader pen underline */
+  .mark {
+    position: relative;
+    display: inline-block;
+  }
+  .mark > svg {
+    position: absolute;
+    left: -10px;
+    bottom: -12px;
+    width: calc(100% + 20px);
+    height: 16px;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .mark > svg path {
+    fill: none;
+    stroke: var(--teal);
+    stroke-width: 5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+
+  /* ---------- SLIDE 1 ---------- */
+  #slide-1 .shouts {
+    margin: 2px 0 0 0;
+    display: grid;
+    grid-template-columns: 468px 468px;
+    font-family: var(--narrow);
+    font-weight: 700;
+    font-size: 146px;
+    line-height: 0.86;
+    letter-spacing: -0.005em;
+    color: var(--red);
+  }
+  #slide-1 .shout-row {
+    position: relative;
+    display: block;
+    width: max-content;
+    padding-right: 14px;
+  }
+  #slide-1 .shout-row .strike {
+    position: absolute;
+    left: -14px;
+    top: -6px;
+    width: calc(100% + 18px);
+    height: calc(100% + 12px);
+    overflow: visible;
+    pointer-events: none;
+  }
+  #slide-1 .shout-row .strike path {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 9;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+  }
+  #slide-1 .headline {
+    margin-top: 44px;
+    font-size: 106px;
+  }
+  #slide-1 .note {
+    margin-top: auto;
+    font-size: 31px;
+  }
+
+  /* ---------- SLIDE 2 ---------- */
+  #slide-2 .h2 { font-size: 74px; }
+  #slide-2 .story {
+    margin-top: 26px;
+    font-size: 39px;
+    line-height: 1.4;
+    max-width: 900px;
+  }
+  #slide-2 .cols {
+    margin-top: 40px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 36px;
+    width: 100%;
+  }
+  #slide-2 .col-head {
+    font-style: italic;
+    font-size: 34px;
+    line-height: 1.2;
+    margin-bottom: 14px;
+  }
+  #slide-2 .col-typed .col-head { color: var(--red); }
+  #slide-2 .col-needed .col-head { color: var(--teal); }
+  #slide-2 .typed {
+    font-family: var(--narrow);
+    font-weight: 700;
+    font-size: 43px;
+    line-height: 1.08;
+    color: var(--red);
+    letter-spacing: 0;
+  }
+  #slide-2 .typed span { display: block; margin-bottom: 12px; }
+  #slide-2 .needed {
+    font-size: 37px;
+    line-height: 1.32;
+  }
+  #slide-2 .needed span { display: block; margin-bottom: 12px; }
+  #slide-2 .note {
+    margin-top: auto;
+    font-size: 34px;
+  }
+
+  /* ---------- SLIDE 3 ---------- */
+  #slide-3 .h2 {
+    font-size: 86px;
+    max-width: 900px;
+  }
+  #slide-3 .four {
+    margin-top: 54px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 34px;
+  }
+  #slide-3 .four-line {
+    font-size: 70px;
+    line-height: 1.08;
+    letter-spacing: -0.012em;
+    font-weight: 700;
+  }
+  #slide-3 .note {
+    margin-top: auto;
+    font-size: 33px;
+  }
+
+  /* ---------- SLIDE 4 ---------- */
+  #slide-4 .h2 { font-size: 64px; }
+  #slide-4 .sheet {
+    margin-top: 34px;
+    width: 100%;
+    background: var(--surface);
+    padding: 38px 34px 34px 38px;
+    box-shadow: 12px 12px 0 var(--teal-wash);
+    display: grid;
+    row-gap: 26px;
+  }
+  #slide-4 .row {
+    display: grid;
+    grid-template-columns: 1fr 158px;
+    column-gap: 26px;
+    align-items: start;
+  }
+  #slide-4 .msg {
+    font-size: 36px;
+    line-height: 1.42;
+    letter-spacing: -0.002em;
+  }
+  #slide-4 .tag {
+    font-family: var(--narrow);
+    font-weight: 400;
+    font-size: 27px;
+    line-height: 1.14;
+    color: var(--teal);
+    text-align: right;
+    padding-top: 7px;
+  }
+  #slide-4 code {
+    font-family: var(--narrow);
+    font-weight: 700;
+    font-size: 34px;
+    letter-spacing: 0.01em;
+  }
+  #slide-4 .note {
+    margin-top: auto;
+    font-size: 30px;
+  }
+
+  /* ---------- SLIDE 5 ---------- */
+  #slide-5 .h2 {
+    font-size: 88px;
+    max-width: 920px;
+  }
+  #slide-5 .body {
+    margin-top: 26px;
+    font-size: 39px;
+    line-height: 1.4;
+    max-width: 900px;
+  }
+  #slide-5 .reply {
+    margin-top: 32px;
+    width: 100%;
+    background: var(--teal);
+    color: var(--paper);
+    padding: 30px 36px 30px 34px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  #slide-5 .step {
+    display: grid;
+    grid-template-columns: 40px 1fr;
+    font-size: 31px;
+    line-height: 1.32;
+  }
+  #slide-5 .step .num {
+    font-family: var(--narrow);
+    font-weight: 700;
+    font-size: 32px;
+    color: var(--teal-wash);
+  }
+  #slide-5 code {
+    font-family: var(--narrow);
+    font-weight: 700;
+    font-size: 32px;
+    letter-spacing: 0.01em;
+  }
+  #slide-5 .note {
+    margin-top: auto;
+    font-size: 30px;
+  }
+
+  /* ---------- SLIDE 6 ---------- */
+  #slide-6 .headline {
+    font-size: 112px;
+    line-height: 1.02;
+    max-width: 936px;
+  }
+  #slide-6 .body {
+    margin-top: 36px;
+    font-size: 40px;
+    line-height: 1.42;
+    max-width: 880px;
+  }
+  #slide-6 .cta {
+    margin-top: auto;
+    font-size: 39px;
+    line-height: 1.38;
+    max-width: 900px;
+  }
+  #slide-6 .cta .shout {
+    font-family: var(--narrow);
+    font-weight: 700;
+    font-size: 43px;
+    color: var(--red);
+    letter-spacing: 0;
+  }
+  #slide-6 .small {
+    margin-top: 14px;
+    font-style: italic;
+    font-size: 31px;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+
+<!-- ============ SLIDE 1 — HOOK ============ -->
+<section class="slide active" id="slide-1" aria-label="Slide 1">
+  <div class="shouts" aria-label="FIX IT!!! repeated five times">
+    <span class="shout-row">FIX IT!!!</span>
+    <span class="shout-row">FIX IT!!!</span>
+    <span class="shout-row">FIX IT!!!</span>
+    <span class="shout-row">FIX IT!!!</span>
+    <span class="shout-row">FIX IT!!!
+      <svg class="strike" viewBox="0 0 520 140" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M8 92 C 96 62, 180 104, 268 76 S 430 54, 512 80"/>
+      </svg>
+    </span>
+  </div>
+  <h1 class="headline">The AI<br>had no idea<br>what “it” was.</h1>
+  <p class="note">A true story about 20 wasted minutes.</p>
+</section>
+
+<!-- ============ SLIDE 2 — THE LOOP ============ -->
+<section class="slide" id="slide-2" aria-label="Slide 2">
+  <h2 class="h2">Here’s what I never told it.</h2>
+  <p class="story">I was building a booking page for a barber shop. On an iPhone, the Book button slid off the right edge of the card.</p>
+  <div class="cols">
+    <div class="col-typed">
+      <p class="col-head">What I typed</p>
+      <div class="typed">
+        <span>FIX IT!!!</span>
+        <span>NO. STILL BROKEN.</span>
+        <span>WHY IS IT BROKEN???</span>
+      </div>
+    </div>
+    <div class="col-needed">
+      <p class="col-head">What it needed</p>
+      <div class="needed">
+        <span>What I was building.</span>
+        <span>Which button moved, and where.</span>
+        <span>What I’d already tried.</span>
+      </div>
+    </div>
+  </div>
+  <p class="note">It can only answer the question you actually asked.</p>
+</section>
+
+<!-- ============ SLIDE 3 — WHAT WORKS ============ -->
+<section class="slide" id="slide-3" aria-label="Slide 3">
+  <h2 class="h2">Then I stopped shouting and wrote four things.</h2>
+  <div class="four">
+    <div class="four-line"><span class="mark">What I’m building.<svg viewBox="0 0 600 20" preserveAspectRatio="none" aria-hidden="true"><path d="M6 11 C 120 5, 235 15, 350 9 S 520 6, 594 11"/></svg></span></div>
+    <div class="four-line"><span class="mark">What I can see.<svg viewBox="0 0 600 20" preserveAspectRatio="none" aria-hidden="true"><path d="M6 10 C 100 15, 220 5, 330 11 S 500 13, 594 8"/></svg></span></div>
+    <div class="four-line"><span class="mark">What I already tried.<svg viewBox="0 0 600 20" preserveAspectRatio="none" aria-hidden="true"><path d="M6 12 C 130 6, 250 14, 370 9 S 530 7, 594 10"/></svg></span></div>
+    <div class="four-line"><span class="mark">What I want next.<svg viewBox="0 0 600 20" preserveAspectRatio="none" aria-hidden="true"><path d="M6 10 C 110 14, 230 6, 345 11 S 500 12, 594 9"/></svg></span></div>
+  </div>
+  <p class="note">Same model. Clearer message. That’s the whole difference.</p>
+</section>
+
+<!-- ============ SLIDE 4 — THE EXAMPLE ============ -->
+<section class="slide" id="slide-4" aria-label="Slide 4">
+  <h2 class="h2">Here’s the exact message I sent.</h2>
+  <div class="sheet">
+    <div class="row">
+      <p class="msg">I’m building a booking page for a barber shop in Lagos.</p>
+      <p class="tag">what I’m building</p>
+    </div>
+    <div class="row">
+      <p class="msg">On an iPhone 12, the Book button spills past the right edge of the card.</p>
+      <p class="tag">what I see</p>
+    </div>
+    <div class="row">
+      <p class="msg">I tried <code>max-width: 100%</code> and a smaller font; both failed.</p>
+      <p class="tag">what I tried</p>
+    </div>
+    <div class="row">
+      <p class="msg">Show me the fix in three steps, and tell me which line to replace.</p>
+      <p class="tag">ask for steps</p>
+    </div>
+  </div>
+  <p class="note">Word for word. That’s the whole prompt.</p>
+</section>
+
+<!-- ============ SLIDE 5 — WHAT CAME BACK ============ -->
+<section class="slide" id="slide-5" aria-label="Slide 5">
+  <h2 class="h2">It didn’t get smarter.<br>I got clearer.</h2>
+  <p class="body">The reply named the line that caused it, explained why the button overflowed, and gave me three steps. Four minutes later, the button sat inside the card.</p>
+  <div class="reply" aria-label="The three steps it replied with">
+    <div class="step"><span class="num">1</span><span>On <code>.card</code>, change <code>width: 340px</code> to <code>width: 100%</code>.</span></div>
+    <div class="step"><span class="num">2</span><span>Add <code>box-sizing: border-box</code> to the card.</span></div>
+    <div class="step"><span class="num">3</span><span>On the button, remove <code>margin-left: 220px</code>.</span></div>
+  </div>
+  <p class="note">Shortened from its reply. The three steps were the whole answer.</p>
+</section>
+
+<!-- ============ SLIDE 6 — CLOSE ============ -->
+<section class="slide" id="slide-6" aria-label="Slide 6">
+  <h1 class="headline">Stop shouting.<br>Start<br><span class="mark">describing.<svg viewBox="0 0 600 20" preserveAspectRatio="none" aria-hidden="true"><path d="M6 11 C 130 5, 250 15, 370 9 S 530 6, 594 11"/></svg></span></h1>
+  <p class="body">Name what you’re building. Show what’s wrong. Say what you already tried. Ask for steps.</p>
+  <p class="cta">Save this for the next time you type <span class="shout">“FIX IT!!!”</span></p>
+  <p class="small">Send it to the friend who types in caps.</p>
+</section>
+
+<script>
+  (function () {
+    var n = new URLSearchParams(location.search).get("slide");
+    if (n) {
+      document.querySelectorAll(".slide").forEach(function (s, i) {
+        s.classList.toggle("active", String(i + 1) === n);
+      });
+    }
+  })();
+</script>
+
+<script>
+async function lineAudit(){
+  await document.fonts.ready;
+  const slide=document.querySelector('.slide.active');
+  const out=[];
+  slide.querySelectorAll('h1,h2,p,span,div').forEach(el=>{
+    if(el.children.length && ![...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())) return;
+    const r=document.createRange(); r.selectNodeContents(el);
+    const rects=[...r.getClientRects()];
+    const leaves=[];
+    if(el.childNodes.length===1 && el.firstChild.nodeType===3){
+      // split by chars
+      const t=el.textContent; const lines={};
+      for(let i=0;i<t.length;i++){
+        const rr=document.createRange(); rr.setStart(el.firstChild,i); rr.setEnd(el.firstChild,i+1);
+        const b=rr.getBoundingClientRect(); if(b.width===0&&!t[i].trim()) continue;
+        const key=Math.round(b.top);
+        lines[key]=(lines[key]||'')+t[i];
+      }
+      Object.keys(lines).sort((a,b)=>a-b).forEach(k=>leaves.push({x:Math.round(r.getBoundingClientRect().left), y:+k, text:lines[k].trim()}));
+    } else if(el.children.length===0){
+      leaves.push({x:Math.round(r.getBoundingClientRect().left), y:Math.round(r.getBoundingClientRect().top), text:el.textContent.trim(), w:Math.round(r.getBoundingClientRect().width)});
+    }
+    if(leaves.length) out.push({cls:el.className, lines:leaves});
+  });
+  const pre=document.createElement('pre'); pre.id='lines';
+  pre.textContent=JSON.stringify(out,null,1); document.body.appendChild(pre);
+}
+lineAudit();
+</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+# Frozen snapshots of past renders, kept for reference: this is output, not
+# hand-written source. review.sh reads hand-written files, so it skips these
+# instead of asking a 2026-12-22 slide to grow a responsive layout today.
+manual/** linguist-generated=true
