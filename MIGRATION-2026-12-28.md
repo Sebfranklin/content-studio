@@ -48,6 +48,23 @@ code; the old copies stay in `workflow/scripts/` and retire with the old repo.
 
 Every symlink points at one real file, so there is never a second writer.
 
+**The rule that comes with a symlink:** code that writes one of these files
+atomically must resolve the link first. `os.replace(tmp, link)` replaces the
+*link*, not the file behind it, and the master then exists twice and drifts.
+`lead_common.py` and `lead_analyze.py` in the old repo call `.resolve()` for
+exactly this reason (found by the critic on 2026-12-28 and fixed the same day).
+
+## Known coupling left on purpose
+
+- **Two `bot_lib.py` copies.** The leads bot carries its own (in `telegram/`);
+  content-studio keeps the original for `flow.py`, `intent.py` and `ui.py`.
+  They are identical today apart from the state directory, and they will drift
+  unless one is retired.
+- **`scripts/scan_builds.py`** holds a hardcoded list of repo paths. That is a
+  registry, not a data path, but it is the one runtime dict that names folders.
+- **`tracks/trixel_catalog.json`** keeps a `source` string pointing at the
+  original Word document inside the old repo. Provenance only; nothing reads it.
+
 ## What moved, and what stayed
 
 **Moved into `trixel-leads`:** the seven lead scripts, `prospect_history.py`,
