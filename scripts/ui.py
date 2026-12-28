@@ -270,10 +270,9 @@ def show_box(session, brief, note=""):
 
 
 def _clean_tmp():
-    tmp = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tmp")
-    # HERE is scripts dir
-    tmp = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tmp")
-    tmp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tmp")
+    # HERE is the scripts dir and ROOT the repo (bot_lib defines both); two
+    # dirname()s landed on /data/home after the 2026-12-28 split.
+    tmp = os.path.join(ROOT, "tmp")
     freed = 0
     removed = []
     if os.path.isdir(tmp):
