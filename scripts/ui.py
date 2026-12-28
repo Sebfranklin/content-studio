@@ -272,8 +272,8 @@ def show_box(session, brief, note=""):
 def _clean_tmp():
     # This module is disabled at import (raises ImportError above), so nothing
     # here runs; the path is computed from __file__ rather than ROOT because the
-    # star import that defines ROOT is below the guard. Two dirname()s put this
-    # on /data/home after the 2026-12-28 split.
+    # star import that defines ROOT is below the guard. Two dirname()s from
+    # scripts/ui.py are this repo's root, which is where tmp/ lives.
     tmp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tmp")
     freed = 0
     removed = []
