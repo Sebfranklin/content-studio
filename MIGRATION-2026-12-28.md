@@ -214,6 +214,18 @@ never reached the test that reads them. Every "already ran today" still answered
 | The log-tail skip branch was unreachable once the refusal became synchronous | removed |
 | The checker skipped a missing skill file silently, and nothing ran it | it reports `MISSING <file> (skill file)`, and a daily cron line runs it at 08:10 UTC and pings only on failure |
 
+Round 5 left two refusal branches still pinging the phone on a cron trigger, and
+four smaller things. All fixed:
+
+| Finding | Fix |
+|---|---|
+| Only the "already ran today" refusal was quiet on cron; the lock and busy-thread refusals still pinged, and a lock collision is the likeliest cron refusal | all three refusals check `source` before messaging; a cron refusal only logs |
+| Tapping Resume after a finished run launched a thread that `lead_run.py` refused, so the card said "finished · 0/20 new" | the finished check applies to Resume too; nothing to resume is said plainly |
+| The checker's `exit 2` could never fire (the skill loop always counted four files) | removed: two outcomes, 0 or 1 |
+| The checker never read the Cloudflare worker, the one re-pointed scheduler a path check could not see | `worker/wrangler.toml` and `worker/worker.js` are checked like skill files; the deployed URL is a secret and the header says so |
+| `handle_cron`'s unknown-slot return was unreachable | it raises instead, as a hard stop |
+| The crontab notified "Leads run finished" on a lock collision, because the grep looked for `"skipped"` | it now notifies only on `"ok": true` |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 
