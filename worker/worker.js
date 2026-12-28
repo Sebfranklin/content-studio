@@ -4,8 +4,14 @@
 //   BOT_BASE_URL  - public https base URL of the Telegram bot
 //   CRON_SECRET   - shared secret sent as X-Cron-Secret
 
+// Both strings are accepted on purpose. wrangler.toml says Mon & Wed, but the
+// deployed trigger has been firing daily: the bot's log shows POST /cron?slot=leads
+// at 06:00 on 2026-12-22 (a Tuesday) and 2026-12-27 (a Sunday). Until Franklin
+// picks one, a deploy of either shape must not fail, so both map to "leads" and
+// the lead runner's own once-a-day guard stops the second run of the day.
 const SCHEDULE = {
-  "0 6 * * 1,3": "leads",            // 06:00 UTC = 07:00 WAT Mon & Wed (must match the deployed trigger)
+  "0 6 * * 1,3": "leads",            // 06:00 UTC = 07:00 WAT, Mon & Wed (what wrangler.toml says)
+  "0 6 * * *": "leads",              // 06:00 UTC daily (what the deployed trigger actually does)
 };
 
 // An unknown trigger string used to return [] and do nothing at all: no error, no

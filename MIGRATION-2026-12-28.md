@@ -91,7 +91,7 @@ the client archive and the reference docs it cites did not.
 | `content-bot.service` | `/data/home/trixel-leads/telegram/bot_server.py` (restarted, healthy on :4321) |
 | `content-workflow-bot.service` | `/data/home/content-studio/scripts/content_bot.py` (restarted, healthy on :8791) |
 | `content-agent-bridge.service` | `/data/home/content-studio/scripts/agent_bridge.py` |
-| Cloudflare worker `content-cron` | unchanged: it calls the bot's public `/cron?slot=leads` URL, which did not move |
+| Cloudflare worker `content-cron` | its target URL did not move, so no re-point was needed; `worker.js` was still edited to accept the deployed daily trigger and to throw on an unknown one |
 | `~/.agents/skills/content-studio/SKILL.md` | symlink now resolves into `content-studio/skill/SKILL.md` |
 | `~/.dsh/skills/trixel-leads/SKILL.md` | rewritten to the new paths |
 
@@ -107,11 +107,22 @@ The deployed worker trigger is **daily**, not the `0 6 * * 1,3` written in
 worker, and the crontab used to add a second full 200-target run with drafts on
 Mon/Wed.
 
-**What changed instead of deleting one:** the crontab line is now a fallback —
-it skips when `runs/<today>/state.json` already exists, i.e. when the worker
-already started today's run, and writes a `skip:` line instead. The worker now
-throws on an unknown trigger string instead of returning an empty list, so a
-drifted deployed schedule fails loudly instead of silently doing nothing.
+**What changed instead of deleting one:** the once-a-day guard now lives in
+`lead_run.py`, not in the crontab line. Three things launch that script — the
+crontab, the bot's `/cron?slot=leads` endpoint and the `/leads` button — and a
+guard in the cron line only ever covered one of them. Now all three pass
+through it:
+
+- `runs/<today>/state.json` has `finished_at` → refuse, exit 0, print
+  `skipped: already ran today` (the cron line greps for that and stays quiet
+  instead of pinging).
+- `state.json` exists without `finished_at` → the morning run crashed, so it
+  continues that run rather than losing the day.
+- `--force` runs anyway.
+
+`worker.js` accepts both the Mon/Wed and the daily trigger string, because
+`wrangler.toml` says one thing and the deployment does another, and it throws on
+a string it does not know — a silent no-op is how the drift went unnoticed.
 
 **Still Franklin's call:** whether the worker should be redeployed to the
 Mon/Wed schedule in `wrangler.toml`, or left daily. Nothing here removes a
@@ -164,7 +175,17 @@ rediscover them:
 | `writer.py` appended the task row after its own chain, so the last fallback retried route 1 | the row is appended only when it is not already in the ladder |
 | `PAIN_BRIEF` pointed into the data directory, where the file is not | points at `data/PAIN-BRIEF.md`, where it is tracked |
 | `ensure_data_dirs()` was defined and never called | called at the top of `lead_run.main()` and `lead_analyze.main()` |
-| The old tree's uncommitted files are the only record of what runs there | stated here: the old copies of the bot files are the shim the task asked for; they are uncommitted with the rest of the working tree and must be committed before that tree is retired |
+| The old tree's uncommitted files are the only record of what runs there | stated here: the old copies of the bot files are the shim the task asked for. Measured 2026-12-28: `git -C /data/home/workflow status --porcelain \| wc -l` → 167 lines, 28 of them under `trixeltech/leads/` or `content/`; only 3 are this migration's (the master symlink, the `content/.gitignore` line, and the `os.replace` fix, which is committed). The rest is Franklin's working tree and must be committed before that tree is retired |
+
+Round 2 checked those fixes and found three more, all fixed:
+
+| Finding | Fix |
+|---|---|
+| The crontab skip treated any `state.json` as success, so a crashed morning run would have cost the day its only run | the guard moved into `lead_run.py` and reads `finished_at`: finished → skip, crashed → continue |
+| The guard existed only in cron; the `/cron` endpoint and the `/leads` button launched unguarded | one guard in `lead_run.py`, which all three callers run through |
+| `wrangler.toml` says Mon/Wed while the deployment fires daily, so throwing on an unknown trigger would have failed five days in seven | `worker.js` accepts both strings and throws only on a genuinely unknown one |
+| The note's secrets row matched itself (`thk_live` appears in its own text), so the documented command could never pass | the literal is written `thk_liv[e]` |
+| The note said "unchanged" about the worker while also describing changing it; the old tree's file count was quoted from memory | both corrected with measured numbers |
 
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
@@ -180,5 +201,5 @@ by hand and their output is in the table below.
 | `studio.py --help` and `studio.py remind personal 1 --dry-run` | same commands, same reminder, nothing sent |
 | `curl 127.0.0.1:4321/health` after the restart | `{"ok": true}`; the `/leads` card still builds all six buttons from 4157 rows |
 | `curl 127.0.0.1:8791/health` | content bot live from the new path |
-| `paths-alive.sh` (crontab, units, skill files) | `RESULT paths-alive: 26 paths checked, 0 missing` |
-| secrets in either new repo | `git grep -nE "(sk-[A-Za-z0-9]{20,}\|thk_live\|ghp_[A-Za-z0-9]{20,}\|xoxb-[0-9])"` exits 1 (no match) in both repos. The loose pattern `sk-\|ghp_\|xoxb-` also matches PNG bytes and the word "mask-image", so it prints hits that are not secrets. |
+| `paths-alive.sh` (crontab, units, skill files) | `RESULT paths-alive: 26 paths checked, 0 missing`. The script is in your-setup PR #58 and not on the live branch yet, so run it from the branch: `git -C ~/your-setup show fix/paths-alive:scripts/checks/paths-alive.sh \| bash` |
+| secrets in either new repo | `git -C <repo> grep -nE "(sk-[A-Za-z0-9]{20,}\|thk_liv[e]\|ghp_[A-Za-z0-9]{20,}\|xoxb-[0-9])"` exits 1 in both. The character class in `thk_liv[e]` is deliberate: a plain literal makes this very row match itself. The loose pattern `sk-\|ghp_\|xoxb-` also hits PNG bytes and the word "mask-image", so it proves nothing. |
