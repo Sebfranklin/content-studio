@@ -62,7 +62,12 @@ def _ladder(task, tier, model):
                 routes.append(_router.resolve(task, model=entry))
             except Exception:
                 continue
-        routes.append(r)
+        # The task row is the head of its own chain, so appending it blindly made
+        # the last attempt a retry of the first route (5 tries for a 4-route
+        # chain). Append it only when it is not already in the ladder.
+        seen = {(x.get("model"), x.get("base_url")) for x in routes}
+        if (r.get("model"), r.get("base_url")) not in seen:
+            routes.append(r)
     out = []
     for row in routes:
         base = (row.get("base_url") or "").rstrip("/")

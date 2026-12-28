@@ -95,11 +95,27 @@ the client archive and the reference docs it cites did not.
 | `~/.agents/skills/content-studio/SKILL.md` | symlink now resolves into `content-studio/skill/SKILL.md` |
 | `~/.dsh/skills/trixel-leads/SKILL.md` | rewritten to the new paths |
 
-**Two schedulers, one job:** the Cloudflare worker and the local crontab both
-trigger the lead run. The crontab line exists because the worker's trigger has
-not fired since 2026-12-22. Both are still live, and the lead pipeline's
-lockfile is what stops a double run. Do not remove either without deciding
-which one is the real trigger.
+**Two schedulers, one job, and they do NOT overlap:** the Cloudflare worker
+`content-cron` fires at 06:00 UTC and the local crontab line at 07:00 UTC on
+Mon/Wed. An hour apart means the lockfile cannot help — it stops two runs that
+overlap, not two in sequence.
+
+The deployed worker trigger is **daily**, not the `0 6 * * 1,3` written in
+`worker/worker.js`: the bot's own log shows `POST /cron?slot=leads` at 06:00 on
+2026-12-22 (a Tuesday) and again on 2026-12-27 (a Sunday), each followed by
+`leads run launched source=cron`. So the pipeline runs every day from the
+worker, and the crontab used to add a second full 200-target run with drafts on
+Mon/Wed.
+
+**What changed instead of deleting one:** the crontab line is now a fallback —
+it skips when `runs/<today>/state.json` already exists, i.e. when the worker
+already started today's run, and writes a `skip:` line instead. The worker now
+throws on an unknown trigger string instead of returning an empty list, so a
+drifted deployed schedule fails loudly instead of silently doing nothing.
+
+**Still Franklin's call:** whether the worker should be redeployed to the
+Mon/Wed schedule in `wrangler.toml`, or left daily. Nothing here removes a
+scheduler.
 
 ## What is still live in the old repo
 
@@ -134,6 +150,25 @@ crontab /data/home/.cache/split/crontab-2026-12-28.txt
 # real files live in /data/home/trixel-data and /data/home/content-data/runs
 ```
 
+## What two fresh-context reviews found, and what was fixed
+
+Review round 1 used the superpowers `requesting-code-review` template over the
+four repo ranges. Its findings and their fixes, so the next reader does not
+rediscover them:
+
+| Finding | Fix |
+|---|---|
+| The lead run ran twice on Mon/Wed; the note's lockfile reasoning was wrong (the runs are an hour apart, not overlapping) | crontab line now skips when today's run already started; note corrected |
+| The note claimed the worker had not fired since 2026-12-22; the bot log shows it firing on the 27th, and the deployed trigger is daily | note corrected with the log lines; `worker.js` now throws on an unknown trigger instead of returning `[]` |
+| The leads bot's helper copy resolved `tracks/`, `schedule.yaml` and `runs/<day>-prep/` against the leads repo, where they do not exist | `telegram/state_lib.py` reads them through `CONTENT_ROOT` |
+| `writer.py` appended the task row after its own chain, so the last fallback retried route 1 | the row is appended only when it is not already in the ladder |
+| `PAIN_BRIEF` pointed into the data directory, where the file is not | points at `data/PAIN-BRIEF.md`, where it is tracked |
+| `ensure_data_dirs()` was defined and never called | called at the top of `lead_run.main()` and `lead_analyze.main()` |
+| The old tree's uncommitted files are the only record of what runs there | stated here: the old copies of the bot files are the shim the task asked for; they are uncommitted with the rest of the working tree and must be committed before that tree is retired |
+
+Round 1 could not run the acceptance dry runs (read-only budget); those were run
+by hand and their output is in the table below.
+
 ## Proof it works (run 2026-12-28, 09:30-09:45 UTC)
 
 | Check | Result |
@@ -146,4 +181,4 @@ crontab /data/home/.cache/split/crontab-2026-12-28.txt
 | `curl 127.0.0.1:4321/health` after the restart | `{"ok": true}`; the `/leads` card still builds all six buttons from 4157 rows |
 | `curl 127.0.0.1:8791/health` | content bot live from the new path |
 | `paths-alive.sh` (crontab, units, skill files) | `RESULT paths-alive: 26 paths checked, 0 missing` |
-| secrets in either new repo | `git grep -nE "sk-|thk_live|ghp_|xoxb-"` returns nothing |
+| secrets in either new repo | `git grep -nE "(sk-[A-Za-z0-9]{20,}\|thk_live\|ghp_[A-Za-z0-9]{20,}\|xoxb-[0-9])"` exits 1 (no match) in both repos. The loose pattern `sk-\|ghp_\|xoxb-` also matches PNG bytes and the word "mask-image", so it prints hits that are not secrets. |
