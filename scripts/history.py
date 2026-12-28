@@ -91,6 +91,80 @@ def load(track):
     return rows
 
 
+# The history ledger is hand-logged and chronically thin (3 rows while 70+ run folders
+# exist), so a ledger-only check returning "not blocked" proved nothing. Every check also
+# scans the run corpus: any brief.json idea that overlaps the query is a possible duplicate
+# and must be named, whatever the ledger says. Enforced by round-trip tests below.
+CORPUS_DIRS = [
+    os.path.join(os.path.expanduser("~"), "content-data", "runs"),
+    os.path.join(os.path.dirname(ROOT), "workflow", "content", "runs"),
+]
+# Same measure as the ledger idea check: share of the QUERY's significant words found in the
+# earlier idea. Jaccard against a long brief always undershoots, so containment is the test.
+CORPUS_MIN_OVERLAP = IDEA_OVERLAP  # 0.5
+
+
+def corpus_topics(track=None):
+    """Idea strings from every run's brief.json, newest first."""
+    out = []
+    seen = set()
+    for base in CORPUS_DIRS:
+        if not os.path.isdir(base):
+            continue
+        for name in sorted(os.listdir(base), reverse=True):
+            try:
+                d = json.load(open(os.path.join(base, name, "brief.json"), encoding="utf-8"))
+            except Exception:
+                continue
+            idea = (d.get("idea") or "").strip()
+            if not idea or idea in seen:
+                continue
+            if track and d.get("track") and d.get("track") != track:
+                continue
+            seen.add(idea)
+            out.append({"run": name, "idea": idea,
+                        "date": (d.get("created_at") or "")[:10],
+                        "track": d.get("track") or track})
+    return out
+
+
+def _stem(w):
+    w = w.strip('.,:;!?\"\'()')
+    for suf in ("es", "s"):
+        if w.endswith(suf) and len(w) > 4:
+            return w[:-len(suf)]
+    return w
+
+
+def _sig_stemmed(text):
+    out = set()
+    for w in norm(text).split():
+        w = _stem(w)
+        if len(w) > 2 and w not in STOP:
+            out.add(w)
+    return out
+
+
+def corpus_overlap(topic, hook=""):
+    """Best idea-overlap of topic/hook against the run corpus. Returns list of hits.
+
+    Stemmed so "damages" matches "damage" and "lives" matches "live": without it the
+    171a duplicate scored 0.43 against its own brief and sailed through."""
+    words = _sig_stemmed((topic or "") + " " + (hook or ""))
+    if len(words) < 3:
+        return []
+    hits = []
+    for c in corpus_topics():
+        prev = _sig_stemmed(c["idea"])
+        if not prev:
+            continue
+        score = len(words & prev) / float(len(words)) if words else 0.0
+        if score >= CORPUS_MIN_OVERLAP:
+            hits.append({"run": c["run"], "date": c["date"], "track": c["track"],
+                         "overlap": round(score, 2), "idea": c["idea"][:120]})
+    return sorted(hits, key=lambda h: -h["overlap"])
+
+
 def age_days(row, now):
     try:
         d = datetime.fromisoformat(row["date"].replace("Z", "+00:00"))
@@ -158,9 +232,22 @@ def cmd_check(a):
     remix = [r for r in rows if r.get("status") == "remix"]
     winners = sorted(remix, key=lambda r: (r.get("metrics") or {}).get("views", 0) if isinstance(r.get("metrics"), dict) else 0, reverse=True)[:5]
 
+    # Corpus check: a thin ledger must never read as a clean bill. Any run-brief idea that
+    # overlaps the query blocks, and names its run folder so a human can open it.
+    ledger_n = len(rows)
+    corpus = corpus_overlap(a.topic, a.hook)
+    for c in corpus:
+        reasons.append(f"corpus duplicate {int(c['overlap']*100)}% run {c['run']} ({c['date']}): {c['idea'][:80]}")
+        matches.append({"id": c["run"], "date": c["date"], "status": "corpus", "reason": "corpus", "topic": c["idea"]})
+    if ledger_n < 10:
+        reasons.append(f"ledger thin ({ledger_n} rows): a clean result here is weak evidence; corpus check above is the real one")
+    if not corpus_topics():
+        reasons.append("corpus empty: no run briefs found, duplicate check is blind")
+
     blocked = bool(matches)
     out = {"ok": not blocked, "blocked": blocked, "track": a.track, "topic": a.topic,
            "window_days": a.days, "reasons": reasons, "duplicate_matches": matches,
+           "ledger_rows": ledger_n, "corpus_hits": len(corpus),
            "remix_winners": [{"date": r.get("date"), "angle": r.get("angle"), "hook": r.get("hook"), "metrics": r.get("metrics")} for r in winners]}
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 2 if blocked else 0

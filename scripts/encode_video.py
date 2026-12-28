@@ -8,7 +8,11 @@ Usage:
 
 Why: H.265/HEVC and AV1 keep 1080p sharp at a fraction of H.264 size.
 Prints one RESULT line with codec, size, bitrate and probes the output.
-Exit 0 ok, 1 encode or probe failure.
+Exit 0 ok, 1 encode or probe failure, 3 output over the size budget (still written).
+
+Size budget: the raw Videen render is ~115 MB for 105s; delivering that un-encoded is the
+failure this exists to prevent. --max-mb defaults to 25 MB for a 1080p main. An over-budget
+output exits 3 so a caller cannot hand it over as finished.
 """
 import argparse, json, os, subprocess, sys
 
@@ -28,6 +32,7 @@ def main():
     ap.add_argument("--crf", type=float, default=None)
     ap.add_argument("--preset", default="medium")
     ap.add_argument("--scale")
+    ap.add_argument("--max-mb", type=float, default=25.0)
     a = ap.parse_args()
     crf = a.crf if a.crf is not None else {"hevc": 28, "av1": 34, "h264": 23}[a.codec]
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", a.video]
@@ -59,14 +64,16 @@ def main():
     dur = float(fmt.get("duration", 0) or 0)
     kbps = round((size * 8) / 1000 / dur, 1) if dur else 0
     vstream = next((s for s in meta.get("streams", []) if s.get("width")), {})
+    size_mb = round(size / 1024 / 1024, 2)
+    over = size_mb > a.max_mb
     print(json.dumps({
-        "ok": True, "out": a.out, "codec": a.codec, "crf": crf,
-        "size_bytes": size, "size_mb": round(size / 1024 / 1024, 2),
+        "ok": not over, "over_budget": over, "budget_mb": a.max_mb, "out": a.out, "codec": a.codec, "crf": crf,
+        "size_bytes": size, "size_mb": size_mb,
         "duration_s": round(dur, 3), "bitrate_kbps": kbps,
         "width": vstream.get("width"), "height": vstream.get("height"),
         "frames": vstream.get("nb_frames"),
     }))
-    return 0
+    return 3 if over else 0
 
 if __name__ == "__main__":
     sys.exit(main())
