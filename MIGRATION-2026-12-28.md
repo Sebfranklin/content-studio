@@ -284,6 +284,16 @@ Round 11 found the split's single-writer rule broken once more, in the old tree:
 | The relative-path check still let `$HOME/workflow/…` and `../workflow/…` through | the regex accepts those prefixes too and strips trailing punctuation. Probed: four MISSING lines for two spellings |
 | `ui.py`'s comment implied `tmp/` exists at the repo root; it is created by a render, so a fresh checkout frees 0 | comment says so |
 
+Round 12's review found two blind spots in the checker and three small
+divergences in the old tree:
+
+| Finding | Fix |
+|---|---|
+| The checker only matched absolute `/data/home/...`, so a cron line spelling `$HOME/...` or `~/...` was invisible | it expands those spellings before extracting paths. Probed: two ghost cron lines printed MISSING and 2 missing |
+| Every path under `.venvs/` was skipped, so a deleted venv or a mistyped interpreter in cron went unnoticed | the interpreter is checked; only the secret `.env` files are skipped. 42 paths checked |
+| The old tree's `seed_master.py` pointed `OUT_DEFAULT` at the symlink, `lead_run.py` did not create `trixel-data`, and `prospect_history.py` ignored `TRIXEL_HOME` | all three now match `trixel-leads`: resolved path, directory creation, same env-var lookup |
+| The trigger check reads the two files, not the deployed worker | stated in the header; the NOTE is the visible form of that gap |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 
