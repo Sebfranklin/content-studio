@@ -268,6 +268,14 @@ Round 10's review found one class of stale reference the path check could not se
 | The note said the old repo shows 167 status lines; it shows 168 | the number is a measurement, not a promise; the note's row already says the tree must be committed before it retires |
 | The trigger check header said the deployed trigger cannot be read "from here"; `wrangler` is installed, it just needs network + auth | header corrected to say what is true |
 
+Round 10b's review found the guard itself was untracked:
+
+| Finding | Fix |
+|---|---|
+| The crontab ran `paths-alive.sh` from the live `your-setup` branch, where the file was untracked — a checkout would delete it and the daily guard would die silently, exactly like `ping-watch.mjs` did | committed on the live branch (`57d9753`, synced to `f37363d`), identical to PR #58 |
+| The relative-path regex missed `~/workflow/...` and `./content/...` | rewritten with a look-behind so it catches the bare form and both spellings, and never flags an absolute path. Probed: appending both forms to the skill printed four MISSING lines and exited 1 |
+| `ui.py`'s comment said two `dirname()`s put the path on `/data/home`; from `scripts/ui.py` they put it on the repo root | comment corrected |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 
