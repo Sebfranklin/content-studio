@@ -201,6 +201,19 @@ A note on symlinks, since it bit twice: writing to a path that is a symlink
 follows it and overwrites the file behind it (the `os.replace` bug above is the
 same mechanism), so a skill file that is a symlink must be edited at its target.
 
+Round 4 found one Critical and it was mine: `handle_cron` rebuilt the launcher's
+answer with only `ok/slot/started/error`, so the `skipped`/`already_active` keys
+never reached the test that reads them. Every "already ran today" still answered
+502 and Cloudflare retried a job that had done the right thing. Fixed:
+
+| Finding | Fix |
+|---|---|
+| `handle_cron` dropped the refusal keys, so the 200 path was dead code | the launcher's answer is passed through, not rebuilt; `POST /cron?slot=leads` on a finished day now answers `200 {"ok": true, "ran": false, "result": {"skipped": "already ran today"}}` |
+| The reply body said `ok: false` with a 200 | `ok` now means "handled", `ran` means "a run started", so body and status agree |
+| A cron refusal pinged the phone with "Tap Resume" | only a tap gets a reply; a cron refusal just logs |
+| The log-tail skip branch was unreachable once the refusal became synchronous | removed |
+| The checker skipped a missing skill file silently, and nothing ran it | it reports `MISSING <file> (skill file)`, and a daily cron line runs it at 08:10 UTC and pings only on failure |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 
