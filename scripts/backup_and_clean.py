@@ -3,7 +3,8 @@
 
 Usage: backup_and_clean.py --run-id ID [--dry-run] [--keep-scratch]
 Remote: dropbox:content-pipeline/YYYY-MM-DD/<id>/
-Deletes ONLY /data/home/workflow/tmp/<id>/ after every upload exits 0.
+Deletes ONLY this repo's tmp/<id>/ (resolved from __file__, so it follows the
+repo) after every upload exits 0.
 Exit 0 ok, 1 upload/collect error.
 """
 import argparse, glob, json, os, shutil, subprocess, sys

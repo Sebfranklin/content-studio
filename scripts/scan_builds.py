@@ -12,6 +12,8 @@ REPOS = {
     "videen": "/data/home/videen",
     "gospel": "/data/home/gospel",
     "gospel-ui": "/data/home/gospel-ui",
+    # The pre-split monorepo: still scanned while it exists, and listed first so
+    # its commits are not mistaken for the new repos'.
     "workflow": "/data/home/workflow",
     "content-studio": "/data/home/content-studio",
     "trixel-leads": "/data/home/trixel-leads",
