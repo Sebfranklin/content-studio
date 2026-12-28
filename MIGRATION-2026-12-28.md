@@ -276,6 +276,14 @@ Round 10b's review found the guard itself was untracked:
 | The relative-path regex missed `~/workflow/...` and `./content/...` | rewritten with a look-behind so it catches the bare form and both spellings, and never flags an absolute path. Probed: appending both forms to the skill printed four MISSING lines and exited 1 |
 | `ui.py`'s comment said two `dirname()`s put the path on `/data/home`; from `scripts/ui.py` they put it on the repo root | comment corrected |
 
+Round 11 found the split's single-writer rule broken once more, in the old tree:
+
+| Finding | Fix |
+|---|---|
+| `workflow/trixeltech/leads/prospect_history.py` still wrote beside itself, where `leads_master.csv` is a symlink and `prospect_history.csv` does not exist: one `add` from the old tree forked the history | it now resolves both to `/data/home/trixel-data`, honouring `TRIXEL_DATA` and `LEAD_HISTORY_PATH`. Proved from the old tree: both paths exist in trixel-data |
+| The relative-path check still let `$HOME/workflow/…` and `../workflow/…` through | the regex accepts those prefixes too and strips trailing punctuation. Probed: four MISSING lines for two spellings |
+| `ui.py`'s comment implied `tmp/` exists at the repo root; it is created by a render, so a fresh checkout frees 0 | comment says so |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 
