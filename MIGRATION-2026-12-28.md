@@ -226,6 +226,15 @@ four smaller things. All fixed:
 | `handle_cron`'s unknown-slot return was unreachable | it raises instead, as a hard stop |
 | The crontab notified "Leads run finished" on a lock collision, because the grep looked for `"skipped"` | it now notifies only on `"ok": true` |
 
+Round 6's fixes left four holes, all closed:
+
+| Finding | Fix |
+|---|---|
+| The crontab said "Leads run finished" when the analysis stage failed, because it grepped for `"ok": true` from a summary printed *before* the analysis | `lead_run.py` prints one final line `{"run": "done", ...}` only when the whole run finished, and the cron line greps for that |
+| `handle_cron`'s unknown-slot raise was unreachable behind a duplicate 400 in the HTTP layer | the HTTP layer now calls `handle_cron` first and maps its `ValueError` to 400, so the slot list has one owner |
+| The checker read the worker's files but never their coupling, and `wrangler.toml` and `worker.js` disagree today | it extracts every cron string from `wrangler.toml` and requires a matching `SCHEDULE` key in `worker.js` |
+| A `Run 20 Test` showed no progress at all, because the update step was a fixed 40 rows | the step is a quarter of the target, 5 to 40 |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 
