@@ -8,21 +8,16 @@ Exit 0 ok, 1 error.
 import argparse, json, os, subprocess, sys
 from datetime import datetime, timezone
 
-REPOS = {
-    "videen": "/data/home/videen",
-    "gospel": "/data/home/gospel",
-    "gospel-ui": "/data/home/gospel-ui",
-    # The pre-split monorepo. Still scanned while it exists, because it still
-    # has commits; its two halves now live in content-studio and trixel-leads.
-    "workflow": "/data/home/workflow",
-    "content-studio": "/data/home/content-studio",
-    "trixel-leads": "/data/home/trixel-leads",
-    "trixelleads": "/data/home/trixelleads",
-    "theimeldabrand": "/data/home/theimeldabrand",
-    "your-setup": "/data/home/your-setup",
-    "drex-browser": "/data/home/drex-browser",
-    "spm-site": "/data/home/spm-site",
-}
+# Resolved from HOME so the scan follows the machine; override with WORKSPACE.
+WORKSPACE = os.environ.get("WORKSPACE") or os.path.expanduser("~")
+REPOS = {name: os.path.join(WORKSPACE, name) for name in (
+    "videen", "gospel", "gospel-ui",
+    # The pre-split monorepo. Still scanned while it exists; its two halves now
+    # live in content-studio and trixel-leads.
+    "workflow",
+    "content-studio", "trixel-leads", "trixelleads", "theimeldabrand",
+    "your-setup", "drex-browser", "spm-site",
+)}
 
 
 def scan(name, path, days):

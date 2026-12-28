@@ -17,7 +17,7 @@ sec_cache = {}
 
 
 # The eight Telegram-free helpers moved to state_lib.py (content path imports them
-# there directly). Re-exported so leads_bot.py and any older caller keep working.
+# there directly). Re-exported so any older caller keeps working.
 from state_lib import (  # noqa: E402,F401
     env, read_json, write_json, now_wat,
     load_schedule, load_slots, today_slot_rows, build_digest,

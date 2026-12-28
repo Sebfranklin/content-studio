@@ -166,7 +166,7 @@ def _alert_auth_once(detail="", kind="auth"):
                    "and will deliver once that thread is active again. Latest: " + str(detail)[:300])
         else:
             msg = ("⚠ Bridge auth rejected (T3 token rotated?). Telegram messages will queue "
-                   "until /data/home/.dsh/t3-bridge.env is refreshed. Latest: " + str(detail)[:300])
+                   "until ~/.dsh/t3-bridge.env is refreshed. Latest: " + str(detail)[:300])
         botclient.BotClient().send(msg)
         botclient.outbox_flush()
         try:

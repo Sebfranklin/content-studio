@@ -12,8 +12,11 @@ import argparse, json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-CHECK_X = "/data/home/.agents/skills/x-post-writer/scripts/check_x.py"
-CHECK_TT = "/data/home/.agents/skills/tiktok-post-writer/scripts/check_tiktok.py"
+# Skill checkers live outside this repo, in the agent skills folders. Resolve them
+# from HOME so the repo runs on any machine; override with CONTENT_SKILLS.
+_SKILLS = os.environ.get("CONTENT_SKILLS") or os.path.expanduser("~/.agents/skills")
+CHECK_X = os.path.join(_SKILLS, "x-post-writer", "scripts", "check_x.py")
+CHECK_TT = os.path.join(_SKILLS, "tiktok-post-writer", "scripts", "check_tiktok.py")
 
 BANLIST = [
     (r"here'?s\s+what\s+nobody\s+tells\s+you", "banned phrase: Here's what nobody tells you"),
