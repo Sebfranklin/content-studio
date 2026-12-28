@@ -295,6 +295,147 @@ def _copy_quality(text):
     return True, ""
 
 
+# --- striking-data + source-in-story (Franklin, 2026-12-28) -----------------------
+# A fact sitting in 02_facts.json proves nothing about the draft. The old grounding check
+# only asked whether some verified fact EXISTED; a draft could invent a number, or bury a
+# real one in a footnote, and still pass. These four checks close that hole deterministically:
+#   1. every number in the draft must appear in a fact's value/claim/snippet (no invented stats)
+#   2. every fact carrying a number needs a quoted snippet read off the page (no paraphrase-only)
+#   3. a numeric claim must be spoken WITH its source named nearby (not only in a footer)
+#   4. at least one striking figure must be present (a large magnitude, not a tame %), unless
+#      the draft carries no numbers at all, in which case a warning says so out loud.
+_NUM_RE = re.compile(r"\d+(?:\.\d+)?(?:,\d{3})*(?:\.\d+)?")
+_STRIKING = [
+    (re.compile(r"\b\d[\d,.]*\s*(?:million|billion|trillion)\b", re.I), "million/billion-scale"),
+    (re.compile(r"\b\d[\d,.]*\s*(?:per|a|every)\s+(?:second|minute|hour|day)\b", re.I), "per-time rate"),
+    (re.compile(r"\b\d{1,3}(?:\.\d+)?\s*(?:%|percent)\b", re.I), "percentage"),
+    (re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|half|quarter|third)[- ](?:in|every|of)\b", re.I), "one-in-N framing"),
+]
+_SOURCE_WORDS = ("according to", "world health organization", "world food programme",
+                 "united nations", "who counts", "who says", "wfp", "world food program",
+                 "unicef", "un", "unesco", "world bank", "imf", "reuters", "associated press", "ap",
+                 "the bureau", "statista", "galup", "gallup", "pew", "national bureau", "cdc", "nih",
+                 "johns hopkins", "oxford", "cambridge", "harvard", "stanford", "mit",
+                 "genesis", "nehemiah", "mark", "psalm", "john", "matthew", "luke", "acts", "romans",
+                 "corinthians", "proverbs", "isaiah", "jeremiah", "daniel", "exodus", "deuteronomy")
+
+
+_MAG_RE = re.compile(r"\d+(?:\.\d+)?\s*(million|billion|trillion)", re.I)
+
+
+def _head_numbers(items):
+    """(number, magnitude) pairs a draft may use: the FIRST number that carries a
+    magnitude word in the fact's `value`, falling back to the first number in `claim`.
+
+    A fact whose value is "266 million people in 47 countries" licenses 266, not 47:
+    mining every number in a fact let a draft borrow 47 and call it "47 million deaths".
+    Snippets are never mined for the same reason."""
+    pairs = []
+    for f in items:
+        val = str(f.get("value", ""))
+        m = _MAG_RE.search(val)
+        if m:
+            num = _NUM_RE.search(m.group(0)).group(0).replace(",", "")
+            pairs.append((num, m.group(1).lower()))
+            continue
+        m2 = _MAG_RE.search(str(f.get("claim", "")))
+        if m2:
+            num = _NUM_RE.search(m2.group(0)).group(0).replace(",", "")
+            pairs.append((num, m2.group(1).lower()))
+    return pairs
+
+
+def _fact_numbers(items):
+    """All numbers in value/claim — used only to report pool size, never to license."""
+    nums = set()
+    for f in items:
+        for field in ("value", "claim"):
+            for m in _NUM_RE.finditer(str(f.get(field, ""))):
+                nums.add(m.group(0).replace(",", ""))
+    return nums
+
+
+def _draft_numbers(text):
+    return [m.group(0).replace(",", "") for m in _NUM_RE.finditer(text)]
+
+
+def _number_matches(n, pool):
+    if n in pool:
+        return True
+    try:
+        v = float(n)
+    except ValueError:
+        return False
+    for p in pool:
+        try:
+            if abs(float(p) - v) < 1e-9:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _norm_text(t):
+    return re.sub(r"[^a-z0-9 ]+", " ", (t or "").lower())
+
+
+def striking_data_checks(draft, fact_items, failures, warnings, checks):
+    text = " ".join(units(draft))
+    low = _norm_text(text)
+    # 2. quoted snippet required for any fact carrying a number
+    for f in fact_items:
+        blob = " ".join(str(f.get(k, "")) for k in ("value", "claim"))
+        if _NUM_RE.search(blob):
+            snip = str(f.get("quoted_snippet") or f.get("quote") or f.get("snippet") or "").strip()
+            if len(snip) < 20:
+                failures.append(f"fact without quoted snippet (paraphrase only): {(f.get('claim') or f.get('value') or '')[:80]}")
+            if not str(f.get("source_name") or f.get("source") or "").strip():
+                failures.append(f"fact has no source name to speak: {(f.get('claim') or f.get('value') or '')[:80]}")
+    # 1. no invented numbers, and no borrowed ones: a magnitude claim ("47 million") must
+    # match a fact's headline (number, magnitude) pair. A bare number with no magnitude is
+    # checked against every number in value/claim, which is safe: it carries no claim of scale.
+    pool = _fact_numbers(fact_items)
+    heads = _head_numbers(fact_items)
+    head_nums = {n for n, _ in heads}
+    mag_claims = [(_NUM_RE.search(m.group(0)).group(0).replace(",", ""), m.group(1).lower())
+                  for m in _MAG_RE.finditer(text)]
+    borrowed = sorted({f"{n} {mag}" for n, mag in mag_claims if (n, mag) not in heads})
+    if borrowed:
+        failures.append("magnitude claim(s) with no matching fact (borrowed or invented): " + ", ".join(borrowed[:6]))
+    invented = sorted({n for n in _draft_numbers(text)
+                       if not _number_matches(n, pool) and not _number_matches(n, head_nums)})
+    if invented:
+        failures.append("number(s) not in 02_facts.json: " + ", ".join(invented[:6]))
+    checks["fact_headlines"] = [f"{n} {m}" for n, m in heads]
+    checks["numbers_in_draft"] = len(_draft_numbers(text))
+    checks["numbers_in_facts"] = len(pool)
+    # 3. a numeric claim is spoken with its source nearby: in the same sentence, or named
+    # in the previous one ("The WHO counts ten million. It counts 4.9 million..."). Forcing
+    # the full name into every sentence would teach stilted repetition, so attribution that
+    # immediately precedes the number counts as spoken.
+    if _draft_numbers(text):
+        sents = re.split(r"(?<=[.!?])\s+", text)
+        def _has_source(s):
+            w = _norm_text(s)
+            return any(re.search(r"\b" + re.escape(x) + r"\b", w) for x in _SOURCE_WORDS)
+        unspoken = 0
+        for i, s in enumerate(sents):
+            if _NUM_RE.search(s):
+                prev = sents[i-1] if i > 0 else ""
+                if not (_has_source(s) or _has_source(prev)):
+                    unspoken += 1
+        checks["numeric_sentences_without_source"] = unspoken
+        if unspoken:
+            failures.append(f"{unspoken} numeric sentence(s) spoken without naming the source")
+    else:
+        warnings.append("no numbers in draft: striking-data check cannot pass on assertion, add a verified figure or accept the gap")
+    # 4. at least one striking figure
+    kinds = [label for pat, label in _STRIKING if pat.search(text)]
+    checks["striking_kinds"] = kinds
+    if _draft_numbers(text) and not kinds:
+        failures.append("no striking figure (million-scale, per-time rate, %, or one-in-N): numbers present but tame")
+
+
 def evaluate(draft, facts, track):
     failures, warnings, checks = [], [], {}
     all_text = "\n".join(flatten_strings(draft))
@@ -326,6 +467,8 @@ def evaluate(draft, facts, track):
         failures.append("ungrounded stat/quote: no verified url+date fact in 02_facts.json")
     checks["scripture"] = scripture
     checks["facts_available"] = len(valid_facts)
+    # 3b. striking data + source-in-story: grounding that can be read, not just stored
+    striking_data_checks(draft, fact_items, failures, warnings, checks)
     # 4. typography + text hygiene (upgrade 4)
     slides = draft.get("slides") or []
     for i, sl in enumerate(slides):
