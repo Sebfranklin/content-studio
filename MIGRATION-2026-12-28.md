@@ -125,5 +125,5 @@ crontab /data/home/.cache/split/crontab-2026-12-28.txt
 | `studio.py --help` and `studio.py remind personal 1 --dry-run` | same commands, same reminder, nothing sent |
 | `curl 127.0.0.1:4321/health` after the restart | `{"ok": true}`; the `/leads` card still builds all six buttons from 4157 rows |
 | `curl 127.0.0.1:8791/health` | content bot live from the new path |
-| `paths-alive.sh` (crontab, units, skill files) | 26 paths checked, 0 of them from this split missing |
+| `paths-alive.sh` (crontab, units, skill files) | `RESULT paths-alive: 26 paths checked, 0 missing` |
 | secrets in either new repo | `git grep -nE "sk-|thk_live|ghp_|xoxb-"` returns nothing |
