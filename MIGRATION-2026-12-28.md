@@ -244,6 +244,14 @@ Round 7's fixes held, with four loose ends, all closed:
 | Only toml → js was compared, so the extra trigger `worker.js` accepts was invisible | both directions are compared: unknown deployed trigger = MISSING, accepted-but-not-deployed = NOTE |
 | `backup_and_clean.py`'s docstring and `scan_builds.py`'s repo list still named `/data/home/workflow` | the docstring follows the repo; the list says why the pre-split repo is still scanned |
 
+Round 8 found one real bug behind a docstring:
+
+| Finding | Fix |
+|---|---|
+| `backup_and_clean.py` and `build_shorts_pack.py` computed `WORK_TMP` with two `dirname()`s, which after the split landed on `/data/home/tmp` instead of the repo: the cleanup uploaded nothing and cleaned nothing, and render leftovers piled up | both use `ROOT/tmp`, so it follows the repo. Proved: both now resolve `/data/home/content-studio/tmp` |
+| `scan_builds.py`'s comment said the pre-split repo was "listed first"; it is the fifth key | the comment says what is true |
+| The trigger check cannot see the deployed trigger at all (it lives in Cloudflare) | the header now says so, and the NOTE is that drift made visible instead of a silent pass |
+
 Round 1 could not run the acceptance dry runs (read-only budget); those were run
 by hand and their output is in the table below.
 

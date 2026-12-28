@@ -11,7 +11,10 @@ import design_html
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-WORK_TMP = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tmp")
+# ROOT is this repo. Before the 2026-12-28 split the file sat one level
+# deeper, so two dirname()s landed on the repo; after the split they landed
+# on /data/home and the cleanup looked in a tmp/ that is not this repo's.
+WORK_TMP = os.path.join(ROOT, "tmp")
 CHROME_PROFILE = os.path.join(WORK_TMP, "chrome-profile")
 ALLOWED_OPS = {"patch_meta", "upsert_custom_fx", "add_track", "set_captions", "set_overlays"}
 TRANSITIONS = {"cut", "fade", "flash", "slideLeft", "zoom", "wipeUp"}
