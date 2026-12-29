@@ -55,6 +55,9 @@ WHEN = {
     "riser":    "Tension builds before a reveal or a turn.",
     "alarm":    "Something is flagged: a notification, an alert, a red flag.",
     "shutter":  "A camera shoots a frame.",
+    "click":    "A mouse or a button click on screen; the general-purpose one when nothing else fits.",
+    "click.hard":"A hard, deliberate press: a switch thrown, a solid tap.",
+    "click.soft":"A light interface press: a soft select, a quiet tap.",
 }
 
 
@@ -164,7 +167,7 @@ def main():
                 role = role_for(title)
                 if not role or (wanted and role not in wanted):
                     continue
-                if i in catalogue:
+                if "mixkit-" + i in catalogue:
                     continue
                 if len(have.setdefault(role, set())) >= a.per_role:
                     continue
@@ -188,7 +191,7 @@ def main():
                 have[role].add(i)
 
     for role, i, title, src in found:
-        wav = os.path.join(CAT, i + ".wav")
+        wav = os.path.join(CAT, "mixkit-" + i + ".wav")
         if a.dry_run:
             print("  would fetch", role, i, title)
             continue
@@ -199,8 +202,9 @@ def main():
                 skipped += 1
                 continue
             open(wav, "wb").write(blob)
+        rid = "mixkit-" + i
         rec = {
-            "id": "mixkit-" + i, "title": title, "role": role, "source": "mixkit-sfx",
+            "id": rid, "title": title, "role": role, "source": "mixkit-sfx",
             "licence": LICENCE, "licence_url": LICENCE_URL,
             "page": src,
             "file_url": f"https://assets.mixkit.co/active_storage/sfx/{i}/{i}.wav",
@@ -208,8 +212,8 @@ def main():
                                          text=True).stdout.strip(),
             "note": "used inside these videos only, never redistributed as a file",
         }
-        json.dump(rec, open(os.path.join(CAT, i + ".licence.json"), "w"), indent=1)
-        catalogue[i] = rec
+        json.dump(rec, open(os.path.join(CAT, rid + ".licence.json"), "w"), indent=1)
+        catalogue[rid] = rec
         fetched += 1
         print("  fetched", role, i, title)
 

@@ -18,7 +18,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "tick",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Retract clock mechanism"
  },
  "mixkit-1058": {
   "downloaded": "2026-12-29",
@@ -39,7 +40,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "tick",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Fast wall clock ticking"
  },
  "mixkit-1104": {
   "downloaded": "2026-12-29",
@@ -60,7 +62,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "click.hard",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Hard click"
  },
  "mixkit-1125": {
   "file_url": "https://assets.mixkit.co/active_storage/sfx/mixkit-1125/mixkit-1125.wav",
@@ -69,7 +72,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "key",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Typewriter soft click"
  },
  "mixkit-1133": {
   "file_url": "https://assets.mixkit.co/active_storage/sfx/mixkit-1133/mixkit-1133.wav",
@@ -78,7 +82,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "shutter",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Camera shutter click"
  },
  "mixkit-1386": {
   "downloaded": "2026-12-29",
@@ -159,7 +164,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "paper",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Paper slide"
  },
  "mixkit-2060": {
   "downloaded": "2026-12-29",
@@ -192,7 +198,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "impact",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Light impact on the ground"
  },
  "mixkit-2181": {
   "downloaded": "2026-12-29",
@@ -213,7 +220,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "impact",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Wood hard hit"
  },
  "mixkit-231": {
   "downloaded": "2026-12-29",
@@ -246,7 +254,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "paper",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Paper quick slice"
  },
  "mixkit-2519": {
   "downloaded": "2026-12-29",
@@ -303,7 +312,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "key",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Keyboard key presses"
  },
  "mixkit-2573": {
   "downloaded": "2026-12-29",
@@ -336,7 +346,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "click.soft",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "On or off light switch tap"
  },
  "mixkit-2634": {
   "downloaded": "2026-12-29",
@@ -417,7 +428,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "click.hard",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Clear mouse clicks"
  },
  "mixkit-3057": {
   "downloaded": "2026-12-29",
@@ -486,7 +498,8 @@
   "licence_url": "https://mixkit.co/license/#sfxFree",
   "note": "used inside these videos only, never redistributed as a file",
   "role": "click.soft",
-  "source": "mixkit-sfx"
+  "source": "mixkit-sfx",
+  "title": "Modern technology select"
  },
  "mixkit-3175": {
   "downloaded": "2026-12-29",
