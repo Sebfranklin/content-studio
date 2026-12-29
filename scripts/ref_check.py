@@ -101,6 +101,109 @@ def scenes_digest(rdir):
     return _sha256(path) if os.path.isfile(path) else ""
 
 
+def _generation_problems(doc, rdir, run_id):
+    """Recheck batch, saved text DOM and generation-time identity at every boundary."""
+    import datetime
+    def stamp(s):
+        try:
+            d = datetime.datetime.fromisoformat(str(s).replace('Z', '+00:00'))
+            return d.timestamp() if d.tzinfo else None
+        except (ValueError, TypeError, OverflowError):
+            return None
+    count = doc.get('count')
+    def exact(ids):
+        return (type(count) is int and 0 < count <= 200 and isinstance(ids, list)
+                and all(type(n) is int for n in ids) and sorted(ids) == list(range(1, count+1)))
+    problems = []
+    gen = doc.get('generation') or {}
+    batch = gen.get('batch') or {}
+    if not exact(batch.get('scenes')) or not exact([r.get('scene') if isinstance(r, dict) else None for r in doc.get('scenes') or []]):
+        problems.append('generation batch and landed rows must each equal exactly 1..count')
+    shots = _read(os.path.join(rdir, 'shots.json'), None)
+    if shots is not None:
+        requested = shots if isinstance(shots, list) else shots.get('shots', []) if isinstance(shots, dict) else []
+        if count != len(requested):
+            problems.append('generation count does not match requested shots count')
+    if not batch.get('model') or batch.get('model') != gen.get('model'):
+        problems.append('generation batch model is missing or differs from generation model')
+    meta = doc.get('model_evidence') or {}
+    record = meta.get('verification') or {}
+    capture_path = str(record.get('path') or '')
+    if not os.path.isabs(capture_path):
+        capture_path = os.path.join(rdir, capture_path)
+    capture = _read(capture_path, {}) or {}
+    selector = ('.message-row.agent-row .agent-message-content '
+                'flow-a2ui-message-renderer flow-markdown-content > .markdown-container > p:first-child')
+    project = doc.get('project_url')
+    if (meta.get('selector_verified') is not True or not os.path.isfile(capture_path)
+            or _sha256(capture_path) != record.get('sha256') or capture.get('schema') != 1
+            or not project or capture.get('project_url') != project or record.get('project_url') != project
+            or capture.get('selector') != selector or meta.get('selectors') != selector
+            or record.get('captured_at') != capture.get('captured_at')
+            or stamp(capture.get('captured_at')) is None or not capture.get('paragraphs')):
+        problems.append('selector verification capture missing or not hash/project/date/contract bound')
+        return problems
+    messages = []
+    observed_batch = None
+    def completion_time(p):
+        return next((stamp(n.get('completed_at')) for n in [p.get('node') or {}] + (p.get('ancestors') or [])
+                     if stamp(n.get('completed_at')) is not None), 0)
+    for p in sorted(capture['paragraphs'], key=completion_time):
+        nodes = [p.get('node') or {}] + (p.get('ancestors') or [])
+        ancestors = nodes[1:]
+        if (nodes[0].get('tag') != 'P' or nodes[0].get('role', 'absent') is not None
+                or len(ancestors) < 2 or ancestors[0].get('class') != 'markdown-container'
+                or ancestors[0].get('tag') != 'DIV' or ancestors[1].get('tag') != 'FLOW-MARKDOWN-CONTENT'
+                or not any(n.get('tag') == 'FLOW-A2UI-MESSAGE-RENDERER' for n in ancestors)
+                or not any(n.get('tag') == 'DIV' and n.get('class') == 'agent-message-content' for n in ancestors)
+                or not any('agent-row' in str(n.get('class') or '').split() for n in ancestors)
+                or any('user-row' in str(n.get('class') or '').split() for n in ancestors) or p.get('quoted') is not False):
+            problems.append('captured paragraph is not the observed unquoted assistant-row contract')
+            continue
+        text = str(p.get('text') or '').strip()
+        m = re.fullmatch(r'Generated scenes ([1-9]\d{0,2})[-–]([1-9]\d{0,2}) with Nano Banana (2\.1|3)\.', text)
+        m = m or re.fullmatch(r'Scenes ([1-9]\d{0,2}) to ([1-9]\d{0,2}) have been generated using Nano Banana (2\.1|3)', text)
+        if m:
+            first, last, model = m.groups()
+        else:
+            m = re.fullmatch(r'All ([1-9]\d{0,2}) scenes have been generated in 9:16 vertical format using 🍌 Nano Banana (2\.1|3), with each scene referencing the previous one for style and character continuity:', text)
+            if m:
+                first, last, model = '1', *m.groups()
+            else:
+                m = re.fullmatch(r'Scenes ([1-9]\d{0,2}) to ([1-9]\d{0,2}) have been generated in 9:16 vertical format using 🍌 Nano Banana (2\.1|3), continuing the visual style and character continuity from scene_(\d{2,3}):', text)
+                if not m or int(m[4]) != int(m[1])-1:
+                    continue
+                first, last, model = m[1], m[2], m[3]
+        if not (0 <= int(last)-int(first) < 200):
+            continue
+        def field(key):
+            return next((n[key] for n in nodes if n.get(key)), None)
+        messages.append(dict(role='assistant', text=text, project_url=project,
+                             message_id=field('message_id'), session_id=field('session_id'),
+                             completed_at=field('completed_at')))
+        entry = dict(model='nano-banana-'+model, scenes=list(range(int(first),int(last)+1)), text=text)
+        if observed_batch and observed_batch['model'] != entry['model']:
+            problems.append('conflicting models in captured completion messages')
+        if observed_batch and not set(observed_batch['scenes']).intersection(entry['scenes']):
+            entry['scenes'] = observed_batch['scenes'] + entry['scenes']
+            entry['text'] = observed_batch['text'] + '\n' + entry['text']
+        observed_batch = entry
+    if batch != observed_batch or gen.get('messages') != messages:
+        problems.append('generation batch/messages do not match captured completion evidence')
+    binding = gen.get('binding') or {}
+    start, end = stamp(binding.get('started_at')), stamp(capture.get('captured_at'))
+    if (binding.get('run_id') != run_id or binding.get('project_url') != project
+            or not binding.get('session_id') or start is None or end is None or start > end):
+        problems.append('generation session binding missing or belongs to another run/project')
+    if not messages or any(not m['message_id'] or m['session_id'] != binding.get('session_id')
+                           or stamp(m['completed_at']) is None or start is None or end is None
+                           or not start <= stamp(m['completed_at']) <= end for m in messages):
+        problems.append('completion lacks native message/session identity or is stale for this generation')
+    if len({m['message_id'] for m in messages}) != len(messages):
+        problems.append('duplicate native completion message IDs')
+    return problems
+
+
 def aggregate_receipt(rdir, model=None, reference=None):
     """Turn the downloader's own artifacts into the receipt the gate reads.
 
@@ -112,7 +215,7 @@ def aggregate_receipt(rdir, model=None, reference=None):
     doc = _read(os.path.join(rdir, SCENES), None)
     if not isinstance(doc, dict) or not doc:
         return {"ok": False, "error": "no scenes/scenes.json to derive a receipt from"}
-    problems = []
+    problems = _generation_problems(doc, rdir, run_id)
     if str(doc.get("source") or "") not in PROVENANCE_SOURCES:
         problems.append("scenes.json source %r is not a downloader output (%s)"
                         % (doc.get("source"), ", ".join(sorted(PROVENANCE_SOURCES))))
@@ -189,6 +292,7 @@ def aggregate_receipt(rdir, model=None, reference=None):
         return {"ok": False, "error": "; ".join(problems[:6]), "problems": problems}
     receipt = {"run_id": run_id, "source": doc.get("source"),
                "model": recorded_model, "generation": generation,
+               "count": doc.get("count"), "model_evidence": doc.get("model_evidence"),
                "project_id": project_url, "project_url": project_url,
                "download": {"ok": True, "zip_bytes": int(doc.get("zip_bytes") or 0),
                             "zip_sha256": str(doc.get("zip_sha256") or ""),
@@ -279,6 +383,12 @@ def run_provenance_problems(rdir, brief=None):
                         "generated, with which model, from which reference" % RECEIPT)
         receipt = {}
     else:
+        problems.extend(_generation_problems(doc, rdir, run_id))
+        problems.extend(_generation_problems(receipt, rdir, run_id))
+        if (receipt.get('generation') != doc.get('generation')
+                or receipt.get('model_evidence') != doc.get('model_evidence')
+                or receipt.get('count') != doc.get('count')):
+            problems.append('receipt generation/evidence/count differs from scenes.json')
         if receipt.get("run_id") != run_id:
             problems.append("receipt belongs to run %r, not %r"
                             % (receipt.get("run_id"), run_id))

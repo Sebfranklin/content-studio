@@ -1120,10 +1120,26 @@ def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
     ref_path = ref_file
     ref_sha = ref_check._sha256(ref_path)
     scene_sha = ref_check._sha256(os.path.join(rdir, "scenes", "scene-01.jpg"))
+    # Synthetic text proof for this media fixture; never historical Flow evidence.
+    capture = json.load(open('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'))
+    capture.update(project_url='https://flow.google.com/project/proj-1', captured_at='2026-12-29T01:00:00Z')
+    capture['paragraphs'] = capture['paragraphs'][:1]
+    paragraph = capture['paragraphs'][0]
+    paragraph['text'] = 'Generated scenes 1-1 with Nano Banana %s.' % model.removeprefix('nano-banana-')
+    paragraph['node'].update(message_id='fixture-only', session_id='fixture-session', completed_at='2026-12-29T00:30:00Z')
+    capture_path = os.path.join(rdir, 'fixture-text-dom.json')
+    json.dump(capture, open(capture_path,'w'))
+    proof = dict(selector_verified=True, selectors=capture['selector'], verification=dict(
+        path=capture_path, sha256=ref_check._sha256(capture_path), project_url=capture['project_url'], captured_at=capture['captured_at']))
+    generation = dict(model=model, recorded_by='flow_download_zip.mjs',
+                      batch=dict(model=model, scenes=[1], text=paragraph['text']),
+                      messages=[dict(role='assistant',text=paragraph['text'],project_url=capture['project_url'],
+                                     message_id='fixture-only',session_id='fixture-session',completed_at='2026-12-29T00:30:00Z')],
+                      binding=dict(run_id=rid,project_url=capture['project_url'],session_id='fixture-session',started_at='2026-12-29T00:00:00Z'))
     json.dump({"run_id": rid, "project_url": "https://flow.google.com/project/proj-1",
                "source": source, "count": 1, "zip_bytes": 1234,
                "zip_sha256": "b" * 64,
-               "generation": {"model": model, "recorded_by": "flow_download_zip.mjs"},
+               "generation": generation, "model_evidence": proof,
                "reference_upload": {"ok": bool(reference), "path": ref_path,
                                     "sha256": ref_sha},
                "scenes": [{"scene": 1, "file": "scenes/scene-01.jpg",
@@ -2319,14 +2335,100 @@ def test_sfx_requires_licence_and_cues():
     shutil.rmtree(base, ignore_errors=True)
 
 
+def test_flow_batch_and_evidence_consumers_text_only():
+    """Receipt producer and consumer independently enforce exact, current proof."""
+    from unittest.mock import patch
+    import copy
+    import hashlib
+    rdir = _dir('flow-bound-text')
+    run_id = os.path.basename(rdir)
+    os.makedirs(os.path.join(rdir, 'scenes'))
+    raw = json.load(open('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'))
+    raw['captured_at'] = '2026-12-29T01:00:00Z'
+    raw['paragraphs'] = [raw['paragraphs'][0]]
+    p = raw['paragraphs'][0]
+    p['text'] = 'Generated scenes 1-2 with Nano Banana 2.1.'
+    p['node'].update(message_id='fixture-message', session_id='fixture-session',
+                     completed_at='2026-12-29T00:30:00Z')
+    evidence_path = os.path.join(rdir, 'capture.json')
+    with open(evidence_path, 'w') as f:
+        json.dump(raw, f)
+    verification = dict(path=evidence_path, sha256=ref_check._sha256(evidence_path),
+                        project_url=raw['project_url'], captured_at=raw['captured_at'])
+    message = dict(role='assistant', text=p['text'], project_url=raw['project_url'],
+                   message_id='fixture-message', session_id='fixture-session',
+                   completed_at='2026-12-29T00:30:00Z')
+    binding = dict(run_id=run_id, project_url=raw['project_url'],
+                   session_id='fixture-session', started_at='2026-12-29T00:00:00Z')
+    rows = []
+    for scene in [1, 2]:
+        rel = 'scenes/scene-%02d.bin' % scene
+        with open(os.path.join(rdir, rel), 'wb') as f:
+            f.write(b'opaque text fixture, not media')
+        sha = ref_check._sha256(os.path.join(rdir, rel))
+        rows.append(dict(scene=scene, file=rel, sha256=sha, width=1000, height=1000,
+                         flow_filename='opaque.bin', flow_src='https://example.test/opaque=s0',
+                         fetched=dict(ok=True, matches_landed=True, sha256=sha)))
+    good = dict(run_id=run_id, source='flow-project-zip', count=2,
+                project_url=raw['project_url'], zip_sha256='a'*64, scenes=rows,
+                model_evidence=dict(selector_verified=True, selectors=raw['selector'], verification=verification),
+                generation=dict(model='nano-banana-2.1', recorded_by='fixture', binding=binding,
+                                messages=[message], batch=dict(model='nano-banana-2.1', scenes=[1,2], text=p['text'])))
+    def save(doc):
+        with open(os.path.join(rdir, ref_check.SCENES), 'w') as f:
+            json.dump(doc, f)
+    with patch.object(ref_check, '_probe_size', return_value=(1000,1000)):
+        save(good)
+        assert ref_check.aggregate_receipt(rdir)['ok']
+        receipt = json.load(open(os.path.join(rdir, ref_check.RECEIPT)))
+        assert receipt.get('model_evidence') == good['model_evidence']
+        assert receipt.get('count') == 2
+        assert not [x for x in ref_check.run_provenance_problems(rdir) if 'meaning check' not in x]
+        mutations = []
+        for ids in ([1], [1,1], [1,3], [1,2,3]):
+            d=copy.deepcopy(good); d['generation']['batch']['scenes']=ids; mutations.append(d)
+            d=copy.deepcopy(good); d['scenes']=[dict(rows[0], scene=n, file=rows[0]['file']) for n in ids]; mutations.append(d)
+        for key in ('batch', 'binding', 'messages'):
+            d=copy.deepcopy(good); del d['generation'][key]; mutations.append(d)
+        d=copy.deepcopy(good); d['generation']['batch']['model']='nano-banana-3'; mutations.append(d)
+        d=copy.deepcopy(good); del d['model_evidence']; mutations.append(d)
+        d=copy.deepcopy(good); d['model_evidence']['verification']['sha256']='f'*64; mutations.append(d)
+        d=copy.deepcopy(good); d['model_evidence']['verification']['project_url']='https://flow.google.com/project/other'; mutations.append(d)
+        d=copy.deepcopy(good); d['generation']['binding']['started_at']='2026-12-29T00:45:00Z'; mutations.append(d)
+        d=copy.deepcopy(good); d['generation']['binding']['session_id']='other'; mutations.append(d)
+        for d in mutations:
+            save(d)
+            assert not ref_check.aggregate_receipt(rdir)['ok'], d
+            # A separately written receipt must fail too, even with a current doc digest.
+            bad=copy.deepcopy(receipt)
+            for key in ('generation','model_evidence','scenes','count'):
+                bad[key]=d.get(key)
+            bad['download']['scenes_json_sha256']=ref_check.scenes_digest(rdir)
+            with open(os.path.join(rdir, ref_check.RECEIPT),'w') as f:
+                json.dump(bad,f)
+            assert [x for x in ref_check.run_provenance_problems(rdir) if 'meaning check' not in x], d
+        save(good)
+        with open(os.path.join(rdir,'shots.json'),'w') as f:
+            json.dump([{'shot':1},{'shot':2},{'shot':3}],f)
+        assert not ref_check.aggregate_receipt(rdir)['ok'], 'requested count mismatch'
+        os.remove(evidence_path)
+        assert not ref_check.aggregate_receipt(rdir)['ok'], 'missing raw capture'
+
+
 def test_flow_completion_dom_contract_text_only():
     """Real DOM collector against sanitized live text, without media or networking."""
     script = r'''
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { chromium } from '/data/home/drex-browser/node_modules/playwright-core/index.mjs';
-import { collectCompletionMessages, COMPLETION_SELECTOR, parseModelEvidence, buildScenesDoc }
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { captureCompletionDOM, messagesFromCapture, verifyCompletionCapture,
+  COMPLETION_SELECTOR, parseModelEvidence, buildScenesDoc }
   from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+const temp = fs.mkdtempSync(path.join(os.tmpdir(),'flow-dom-text-'));
+let index=0;
 const fixture = JSON.parse(fs.readFileSync('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'));
 const escape = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const wrap = (body, role = 'agent') => `<div class="message-row ${role}-row"><flow-chat-bubble><div class="agent-bubble"><div class="agent-message-content"><flow-a2ui-message-renderer><a2ui-surface><a2ui-column><section class="align-stretch distribute-start"><flow-a2ui-text><flow-markdown-content><div class="markdown-container">${body}</div></flow-markdown-content></flow-a2ui-text></section></a2ui-column></a2ui-surface></flow-a2ui-message-renderer></div></div></flow-chat-bubble></div>`;
@@ -2334,15 +2436,47 @@ const browser = await chromium.launch({executablePath: '/usr/bin/chromium', head
 try {
   const page = await browser.newPage();
   await page.route('**/*', route => route.abort());
-  await page.setContent(fixture.completion_paragraphs.map(t => wrap(`<p>${escape(t)}</p><ol><li>omitted</li></ol><p>Follow-up omitted</p>`)).join(''));
-  const messages = await page.evaluate(collectCompletionMessages, COMPLETION_SELECTOR);
-  assert.deepEqual(messages, fixture.completion_paragraphs.map(text => ({role:'assistant', text})));
+  await page.setContent(fixture.paragraphs.map(p => wrap(`<p>${escape(p.text)}</p><ol><li>omitted</li></ol><p>Follow-up omitted</p>`)).join(''));
+  const raw = await page.evaluate(captureCompletionDOM, COMPLETION_SELECTOR);
+  assert.deepEqual(raw.paragraphs.map(p=>p.text), fixture.paragraphs.map(p=>p.text));
+  assert.equal(raw.paragraphs.length,5);
+  assert.equal(raw.paragraphs[0].node.role,null);
+  const messages = messagesFromCapture(raw);
   const parsed = parseModelEvidence(messages);
   assert.equal(parsed.batch.model, 'nano-banana-2.1');
   assert.deepEqual(parsed.batch.scenes, Array.from({length:24}, (_,i)=>i+1));
   const row = {scene:1, sha256:'b'.repeat(64), width:1, height:1, flow_src:'https://example.test/opaque=s0', fetched:{ok:true, matches_landed:true, sha256:'b'.repeat(64)}};
-  const result = {projectUrl:fixture.project_url, count:1, zipSha:'a'.repeat(64), rows:[row], transcript:messages};
-  assert.equal(buildScenesDoc({runId:'text-only', result}).ok, true);
+  const fixturePath='/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json';
+  const digest = p => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+  assert(verifyCompletionCapture({path:fixturePath,sha256:digest(fixturePath),
+    project_url:fixture.project_url,captured_at:fixture.captured_at},fixture.project_url));
+  async function assemble(count=24, mutate=()=>{}) {
+    const capture=await page.evaluate(captureCompletionDOM, COMPLETION_SELECTOR);
+    capture.project_url=fixture.project_url; // Isolated offline fixture, not a live project.
+    const p=path.join(temp,String(index++)+'.json');fs.writeFileSync(p,JSON.stringify(capture));
+    const result={projectUrl:fixture.project_url,count,zipSha:'a'.repeat(64),
+      rows:Array.from({length:count},(_,i)=>({...row,scene:i+1})),
+      transcript:messagesFromCapture(capture),
+      collectorMeta:{path:p,sha256:digest(p),project_url:capture.project_url,captured_at:capture.captured_at},
+      generationBinding:{run_id:'text-only',project_url:fixture.project_url,
+        session_id:'fixture-session',started_at:'2026-01-01T00:00:00Z'}};
+    mutate(result);
+    return buildScenesDoc({runId:'text-only',result});
+  }
+  assert.equal((await assemble()).ok,false,'historical fixture has no native generation identity');
+  const native = (text,id='fixture-message',time='2026-12-29T00:30:00Z') =>
+    wrap(`<p>${text}</p>`).replace('class="message-row agent-row"',
+      `class="message-row agent-row" data-message-id="${id}" data-session-id="fixture-session" data-completed-at="${time}"`);
+  await page.setContent(native('Generated scenes 1-24 with Nano Banana 2.1.'));
+  assert.equal((await assemble()).ok,true,'exact fresh native-bound positive');
+  assert.equal((await assemble(12)).ok,false,'batch cannot authorize subset');
+  assert.equal((await assemble(24,r=>r.generationBinding.project_url+='-other')).ok,false);
+  assert.equal((await assemble(24,r=>r.generationBinding.started_at='2026-12-29T00:45:00Z')).ok,false);
+  assert.equal((await assemble(24,r=>r.collectorMeta.sha256='f'.repeat(64))).ok,false);
+  await page.setContent(native('Generated scenes 1-24 with Nano Banana 2.1.','old')
+    +native('Generated scenes 1-12 with Nano Banana 2.1.','new'));
+  assert.equal((await assemble(24)).ok,false,'stale 24 cannot win over current 12');
+  assert.equal((await assemble(12)).ok,true,'newer exact 12 wins');
   const positive = 'Generated scenes 1-24 with Nano Banana 3.';
   for (const body of [
     wrap(`<p>${positive}</p>`, 'user'),
@@ -2355,16 +2489,16 @@ try {
     `<div class="completion-message">${positive}</div>`,
   ]) {
     await page.setContent(body);
-    const transcript = await page.evaluate(collectCompletionMessages, COMPLETION_SELECTOR);
+    const transcript = messagesFromCapture(await page.evaluate(captureCompletionDOM, COMPLETION_SELECTOR));
     assert.equal(parseModelEvidence(transcript).batch, null, body);
-    assert.equal(buildScenesDoc({runId:'text-only', result:{...result, transcript}}).ok, false, body);
+    assert.equal((await assemble()).ok, false, body);
   }
   for (const role of ['user', 'assistant-quoted', 'model', 'agent'])
     assert.equal(parseModelEvidence([{role, text:positive}]).batch, null);
   for (const text of ['Generated scenes 24-1 with Nano Banana 3.', 'Generated scenes 0-24 with Nano Banana 3.'])
     assert.equal(parseModelEvidence([{role:'assistant', text}]).batch, null);
   console.log('PASS live text DOM fixture, exact batches, origin and quoted/negative parser+builder regressions');
-} finally { await browser.close(); }
+} finally { await browser.close(); fs.rmSync(temp,{recursive:true,force:true}); }
 '''
     p = subprocess.run(["node", "--input-type=module", "-e", script],
                        capture_output=True, text=True, timeout=60)
