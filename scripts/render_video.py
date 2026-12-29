@@ -585,7 +585,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """ % (W, H, SAFE_BOTTOM)
 
 
-HIGHLIGHT_COLOUR = "&H4AB3E0&"    # gold, BGR order, drawn over the white words
+HIGHLIGHT_COLOUR = "&H4AD8FF&"    # #FFD84A, the accepted highlight, BGR order
 BASE_COLOUR = "&HFFFFFF&"
 
 
