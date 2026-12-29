@@ -71,6 +71,15 @@ def main():
     ap.add_argument("--voice", default="")
     ap.add_argument("--video", default="")
     ap.add_argument("--out", default="soundtrack")
+    ap.add_argument("--sfx-gain-db", type=float, default=0.0,
+                    help="lift every effect by this many dB before the master; "
+                         "0 keeps the original balance, +16 makes the cues audible "
+                         "under voice and bed")
+    ap.add_argument("--music-gain-db", type=float, default=0.0,
+                    help="lift or drop the music bed by this many dB")
+    ap.add_argument("--voice-gain-db", type=float, default=0.0,
+                    help="trim the voice before the master; lowering it makes room for "
+                         "effects without driving every cue into the limiter")
     a = ap.parse_args()
     rdir = os.path.join(RUNS, a.run_id)
     if not os.path.isdir(rdir):
@@ -98,7 +107,8 @@ def main():
 
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", voice]
     inputs = [voice]
-    filters = ["[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[voice]"]
+    filters = ["[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=%.4f[voice]"
+               % (10 ** (a.voice_gain_db / 20.0))]
     labels = ["[voice]"]
     idx = 1
 
@@ -107,8 +117,8 @@ def main():
         cmd += ["-stream_loop", "-1", "-i", bed]
         inputs.append(bed)
         filters.append("[%d:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                       "volume=0.16,afade=t=in:st=0:d=1.0,afade=t=out:st=%.2f:d=1.2[music]"
-                       % (idx, max(0.5, dur - 1.2)))
+                       "volume=%.4f,afade=t=in:st=0:d=1.0,afade=t=out:st=%.2f:d=1.2[music]"
+                       % (idx, 0.16 * (10 ** (a.music_gain_db / 20.0)), max(0.5, dur - 1.2)))
         labels.append("[music]")
         idx += 1
 
@@ -121,9 +131,9 @@ def main():
             continue  # no licence record: this sound does not ship
         cmd += ["-i", f]
         at = int(c["start"] * 1000)
-        vol = 0.30 if c["role"] in ("impact", "paper") else 0.22
+        vol = (0.30 if c["role"] in ("impact", "paper") else 0.22) * (10 ** (a.sfx_gain_db / 20.0))
         filters.append("[%d:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                       "volume=%.2f,atrim=0:1.2,adelay=%d|%d[sfx%d]"
+                       "volume=%.3f,atrim=0:1.2,adelay=%d|%d[sfx%d]"
                        % (idx, vol, at, at, len(used_cues)))
         labels.append("[sfx%d]" % len(used_cues))
         used_cues.append(c)
@@ -167,6 +177,9 @@ def main():
         "run_id": a.run_id, "voice": voice, "voice_seconds": round(dur, 3),
         "music": os.path.basename(bed) if os.path.isfile(bed) else None,
         "sfx_cues": len(used_cues),
+        "sfx_gain_db": a.sfx_gain_db,
+        "music_gain_db": a.music_gain_db,
+        "voice_gain_db": a.voice_gain_db,
         "sfx_files": sorted({c["file"] for c in used_cues}),
         "mix": mix_wav,
         "measured_integrated_lufs": lufs, "measured_true_peak_dbtp": tp,
