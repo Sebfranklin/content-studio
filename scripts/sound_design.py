@@ -21,8 +21,10 @@ import argparse, json, os, re, shutil, subprocess, sys
 
 ROOT = "/data/home/content-studio"
 RUNS = os.path.join(ROOT, "runs")
-SFX_SRC = "/tmp/sfxdl"          # downloaded mixkit wavs
-BED_SRC = "/tmp/bed-deeper.mp3"  # mixkit 109 (deep meditation)
+SFX_SRC = os.path.join(ROOT, "audio", "sfx-catalogue")   # licensed mixkit wavs, kept in the repo
+SFX_SRC_FALLBACK = "/tmp/sfxdl"                            # older scratch copy
+BED_SRC = os.path.join(ROOT, "audio", "music-catalogue", "bed-deeper.mp3")  # mixkit 109
+BED_SRC_FALLBACK = "/tmp/bed-deeper.mp3"
 
 # role -> the mixkit ids we downloaded for it
 ROLE_FILES = {
@@ -101,16 +103,23 @@ def pick_role(text):
     return None
 
 
+def rotated(ids, seed):
+    """Order a role's effects by a per-run hash, so two videos do not pick the same
+    wav for the same role. Same run, same seed, same order: a re-run is reproducible."""
+    return sorted(ids, key=lambda i: (hash((seed, i)) & 0xffffffff, i))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run_id")
-    ap.add_argument("--bed", default=BED_SRC)
+    ap.add_argument("--bed", default="")
     ap.add_argument("--out", default="soundtrack")
     a = ap.parse_args()
     rdir = os.path.join(RUNS, a.run_id)
     if not os.path.isdir(rdir):
         print("run not found:", rdir); return 2
     shots = shots_for(rdir)
+    bed = a.bed or (BED_SRC if os.path.isfile(BED_SRC) else BED_SRC_FALLBACK)
     sfx_dir = os.path.join(rdir, "shorts", "audio", "sfx")
     mus_dir = os.path.join(rdir, "shorts", "audio", "music")
     mix_dir = os.path.join(rdir, "shorts", "audio", "mix")
@@ -127,11 +136,14 @@ def main():
         ids = ROLE_FILES.get(role, [])
         if not ids:
             continue
+        ids = rotated(ids, a.run_id)
         # prefer an effect of this role that has not been used too often
         sid = next((i for i in ids if counts.get(i, 0) < MAX_PER_FILE), None)
         if sid is None:
             continue
         src = os.path.join(SFX_SRC, sid + ".wav")
+        if not os.path.isfile(src):
+            src = os.path.join(SFX_SRC_FALLBACK, sid + ".wav")
         if not os.path.isfile(src):
             continue
         dst = os.path.join(sfx_dir, sid + ".wav")
@@ -157,8 +169,8 @@ def main():
 
     # music bed with its own licence record
     bed_dst = os.path.join(mus_dir, "bed.mp3")
-    if not os.path.isfile(bed_dst) and os.path.isfile(a.bed):
-        shutil.copy2(a.bed, bed_dst)
+    if not os.path.isfile(bed_dst) and os.path.isfile(bed):
+        shutil.copy2(bed, bed_dst)
     json.dump({
         "id": "mixkit-109", "title": "Deep Meditation", "artist": "Alejandro Magana (A. M.)",
         "source": "mixkit-music", "licence": "Mixkit Stock Music Free License",
