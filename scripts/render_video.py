@@ -1188,16 +1188,19 @@ def publish(rdir, out_dir, video, publisher=None, status_fn=None, planned_sfx=No
             measure=None):
     """Publish the prepared page and pack with here-now, after every gate passes.
 
-    Two ordering rules: the final film's sound is measured and judged BEFORE anything
-    is uploaded, and the receipt is built from the publisher's real output plus live
-    HTTP checks of the three assets. A publication that fails after upload is reported
-    as a failure with the URL it did create, never as delivered."""
+    Two ordering rules: the final film's sound is measured, judged and its ticket
+    completed BEFORE the board is read — so a fresh run can establish its sound evidence
+    in this same call — and the receipt is built from the publisher's real output plus
+    live HTTP checks of the three assets. A publication that fails after upload is
+    reported as a failure with the URL it did create, never as delivered."""
     planned_sfx = planned_sfx_count(rdir) if planned_sfx is None else planned_sfx
+    # Sound first: this call may complete ticket 10, so the board must be read after
+    # that, never before — a stale OPEN status must not force a second invocation.
+    sound = ensure_sound(rdir, video, planned_sfx, measure=measure)
     problems = layout.pre_publish_problems(rdir)
     waiver = run_waiver(rdir)
     if not waiver:
         problems.append("no preview-copy waiver recorded for this run")
-    sound = ensure_sound(rdir, video, planned_sfx, measure=measure)
     problems.extend(sound["problems"])
     if problems:
         layout.set_ticket(rdir, "11-qa-delivery.md", "BLOCKED", problems[:5],

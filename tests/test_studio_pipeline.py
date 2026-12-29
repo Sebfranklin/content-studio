@@ -7,6 +7,7 @@ Exit 0 all pass, 1 failure.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -548,7 +549,8 @@ def test_flow_download_selftest_and_lease_refusal():
         return
     p = subprocess.run([node, mjs, "--selftest"], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stdout[-600:] + p.stderr[-300:]
-    assert "13/13 passed" in p.stdout, p.stdout[-400:]
+    m = re.search(r"(\d+)/(\d+) passed", p.stdout)
+    assert m and m.group(1) == m.group(2), p.stdout[-400:]
 
     base = _dir("flow-lease")
     run_id = "__test_lease_refusal"
@@ -1024,7 +1026,8 @@ def test_critic_records_are_required():
     assert problems and all("fact-check" in p for p in problems), problems
 
     # An unbound fact-check and a claim that is not in the script both block.
-    numeric_claim = {"claim": "2,075 American adults, 11 percent said so",
+    numeric_claim = {"claim": "According to a national sample of 2,075 American adults, "
+                     "11 percent said so.",
                      "source_url": "https://example.test/pew",
                      "source_quote": "About 11% of 2,075 adults agreed with the statement.",
                      "retrieved_at": "2026-12-29T07:00:00+00:00"}
@@ -1197,9 +1200,13 @@ def test_flow_receipt_gate():
     doc = json.load(open(os.path.join(rdir9, "scenes", "scenes.json")))
     doc["scenes"][0]["flow_src"] = "https://flow.example/img/abc=s512-rw"
     json.dump(doc, open(os.path.join(rdir9, "scenes", "scenes.json"), "w"))
+    res = ref_check.aggregate_receipt(rdir9, "nano-banana-2.1")
+    assert not res["ok"] and "=s0" in res["error"], res
+    doc["scenes"][0]["flow_src"] = "https://flow.example/img/abc=s0"
+    json.dump(doc, open(os.path.join(rdir9, "scenes", "scenes.json"), "w"))
     assert ref_check.aggregate_receipt(rdir9, "nano-banana-2.1")["ok"]
     ref_check.record_meaning_check(rdir9, "PASS", reviewer="eye-1")
-    assert any("=s0" in p for p in ref_check.run_provenance_problems(rdir9))
+    assert ref_check.run_provenance_problems(rdir9) == [], ref_check.run_provenance_problems(rdir9)
 
     # The model is part of the provenance, and the aggregator refuses another one.
     rdir3 = _provenance_run(base, "run-f3")
@@ -1231,6 +1238,51 @@ def test_flow_receipt_gate():
     p = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ref_check.py"),
                         "--selftest"], capture_output=True, text=True)
     assert p.returncode == 0, p.stdout
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def test_zip_route_requires_the_exact_fetched_url():
+    """The zip route still needs each scene's exact full-size =s0 URL; an archive hash
+    and a member name are not the fetched source (Sol pass 4 C)."""
+    base = _dir("flow-zipurl")
+    rdir = _provenance_run(base, "run-z1")
+    ref_check.record_meaning_check(rdir, "PASS", reviewer="eye-1")
+    assert ref_check.run_provenance_problems(rdir) == [], ref_check.run_provenance_problems(rdir)
+
+    # Drop the exact URL: no zip hash can stand in for it.
+    doc = json.load(open(os.path.join(rdir, "scenes", "scenes.json")))
+    doc["scenes"][0].pop("flow_src")
+    json.dump(doc, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
+    os.remove(os.path.join(rdir, "flow-receipt.json"))
+    res = ref_check.aggregate_receipt(rdir, "nano-banana-2.1")
+    assert not res["ok"] and "=s0" in res["error"], res
+
+    # A thumbnail-size URL is not the full-size fetch either.
+    doc["scenes"][0]["flow_src"] = "https://flow.example/img/abc=s512-rw"
+    json.dump(doc, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
+    res = ref_check.aggregate_receipt(rdir, "nano-banana-2.1")
+    assert not res["ok"] and "=s0" in res["error"], res
+
+    doc["scenes"][0]["flow_src"] = "https://flow.example/img/abc=s0"
+    json.dump(doc, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
+    assert ref_check.aggregate_receipt(rdir, "nano-banana-2.1")["ok"]
+    ref_check.record_meaning_check(rdir, "PASS", reviewer="eye-1")
+    assert ref_check.run_provenance_problems(rdir) == [], ref_check.run_provenance_problems(rdir)
+
+    # A receipt row that lost the URL still blocks even when the scene record lost
+    # it too, and the zip identity is still required on the zip route.
+    doc["scenes"][0]["flow_src"] = ""
+    json.dump(doc, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
+    rec = json.load(open(os.path.join(rdir, "flow-receipt.json")))
+    rec["scenes"][0]["flow_src"] = ""
+    json.dump(rec, open(os.path.join(rdir, "flow-receipt.json"), "w"))
+    assert any("=s0" in p for p in ref_check.run_provenance_problems(rdir))
+    doc["scenes"][0]["flow_src"] = "https://flow.example/img/abc=s0"
+    json.dump(doc, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
+    rec["scenes"][0]["flow_src"] = "https://flow.example/img/abc=s0"
+    rec["download"]["zip_sha256"] = ""
+    json.dump(rec, open(os.path.join(rdir, "flow-receipt.json"), "w"))
+    assert any("zip hash" in p for p in ref_check.run_provenance_problems(rdir))
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -1471,6 +1523,53 @@ def test_publisher_contract_and_pre_publish_sound():
                                                       sha256=render_video.file_sha256(p)))
     assert not res["ok"] and calls["n"] == 0, res
     assert any("SFX" in e for e in res["errors"]), res
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def test_publish_settles_sound_before_reading_the_board():
+    """A fresh run must be able to complete its sound evidence and publish in one call:
+    the board is read after sound is settled, so a stale OPEN ticket 10 cannot block
+    work this same call has just finished (Sol pass 4 D)."""
+    base = _dir("publish-sound-order")
+    rdir, film = _delivery_fixture(base)
+    open(os.path.join(rdir, "tickets", "10-sound-design.md"), "w").write(
+        _ticket_text("10-sound-design.md", "OPEN"))
+    out = os.path.join(rdir, "out")
+    master = os.path.join(base, "master.mp4")
+    open(master, "wb").write(b"h264 bytes")
+    render_video.prepare_delivery(rdir, out, film,
+                                  os.path.join(rdir, "08_caption.md"), fallback=master)
+    quiet = {"integrated_lufs": -14.1, "true_peak_dbtp": -1.8}
+    seen = {"n": 0}
+
+    def publisher(_o):
+        seen["n"] += 1
+        return {"url": "https://sites.herenow.test/run-d"}
+
+    res = render_video.publish(rdir, out, film, publisher=publisher,
+                               status_fn=lambda _u: 200,
+                               measure=lambda p: dict(quiet,
+                                                      sha256=render_video.file_sha256(p)))
+    assert res["ok"], res
+    assert seen["n"] == 1, res
+    assert render_video.layout.ticket_states(rdir)["10-sound-design.md"] == "DONE"
+
+    # A genuinely out-of-tolerance measurement still refuses to upload.
+    rdir2, film2 = _delivery_fixture(base, "run-d2")
+    open(os.path.join(rdir2, "tickets", "10-sound-design.md"), "w").write(
+        _ticket_text("10-sound-design.md", "OPEN"))
+    calls = {"n": 0}
+
+    def never(_o):
+        calls["n"] += 1
+        return {"url": "https://sites.herenow.test/never"}
+
+    res = render_video.publish(rdir2, os.path.join(rdir2, "out"), film2, publisher=never,
+                               status_fn=lambda _u: 200,
+                               measure=lambda p: {"integrated_lufs": -9.0,
+                                                  "true_peak_dbtp": -0.2,
+                                                  "sha256": render_video.file_sha256(p)})
+    assert not res["ok"] and calls["n"] == 0, res
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -1735,6 +1834,44 @@ def test_factcheck_covers_each_assertion():
     shutil.rmtree(base, ignore_errors=True)
 
 
+def test_factcheck_binds_each_assertion_occurrence():
+    """Irregular historical claims are assertions too, and a row must quote the whole
+    assertion: one shared substring never covers two different sentences (Sol 4 A)."""
+    base = _dir("factcheck-bind")
+    rdir = make_run(base, "run-fb")
+    body = ("The study surveyed 11 adults. Rome fell before the empire split. "
+            "Jesus rose from the dead.")
+    open(os.path.join(rdir, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body + "\n")
+    quote = {"source_quote": "A quoted line read off the opened source page.",
+             "retrieved_at": "2026-12-29T07:00:00+00:00"}
+    res = qa_gate.record_factcheck(
+        rdir, [{"claim": "The study surveyed 11 adults.",
+                "source_url": "https://example.test/one", **quote}],
+        reviewer="factcheck-1")
+    assert not res["ok"] and "no fact-check row" in res["error"], res
+
+    # A row whose claim is only the shared number covers nothing.
+    rdir2 = make_run(base, "run-fb2")
+    body2 = "The study surveyed 11 adults. Another unrelated survey found 11 percent agreed."
+    open(os.path.join(rdir2, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body2 + "\n")
+    res = qa_gate.record_factcheck(
+        rdir2, [{"claim": "11", "source_url": "https://example.test/one", **quote}],
+        reviewer="factcheck-1")
+    assert not res["ok"], res
+
+    # A row per assertion, each quoting the whole sentence, is accepted.
+    rows = [{"claim": s, "source_url": "https://example.test/%d" % i, **quote}
+            for i, s in enumerate(
+                ["The study surveyed 11 adults.",
+                 "Rome fell before the empire split.",
+                 "Jesus rose from the dead."], 1)]
+    res = qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1")
+    assert res["ok"], res
+    shutil.rmtree(base, ignore_errors=True)
+
+
 def test_reuse_keeps_fallback_and_cannot_claim_mixed_cues():
     """Reuse preserves the prepared fallback, and never asserts effects it did not mix."""
     base = _dir("reuse-parts")
@@ -1898,6 +2035,27 @@ def test_sfx_requires_licence_and_cues():
     shutil.rmtree(base, ignore_errors=True)
 
 
+def test_flow_downloader_versioned_and_fail_closed():
+    """The versioned downloader and the installed helper are the same bytes, and its
+    selftest covers the provenance fields the receipt gate requires (Sol pass 4 B)."""
+    versioned = "/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs"
+    installed = "/data/home/.agents/skills/google-flow/flow_download_zip.mjs"
+    if not (os.path.isfile(versioned) and os.path.isfile(installed)):
+        raise AssertionError("versioned or installed flow_download_zip.mjs missing")
+    assert open(versioned, "rb").read() == open(installed, "rb").read(), \
+        "installed flow_download_zip.mjs differs from the versioned source"
+    node = shutil.which("node")
+    if not node:
+        print("  (skipped: no node)")
+        return
+    p = subprocess.run([node, versioned, "--selftest"], capture_output=True, text=True,
+                       timeout=120)
+    assert p.returncode == 0, p.stdout[-600:] + p.stderr[-300:]
+    m = re.search(r"(\d+)/(\d+) passed", p.stdout)
+    assert m and m.group(1) == m.group(2), p.stdout[-300:]
+    assert "provenance" in p.stdout, p.stdout[-300:]
+
+
 def test_public_ticket_checker_is_a_gate():
     """The public/manual checker rejects missing, OPEN and PENDING tickets, and can be
     asked about one stage. The installed copy must match the versioned source."""
@@ -1938,6 +2096,13 @@ def test_public_ticket_checker_is_a_gate():
     open(os.path.join(tdir, "06-image-prompts.md"), "w").write(
         _ticket_text("06-image-prompts.md", "DONE", ticked=False))
     assert run("check", "--run-id", run_id).returncode == 1
+
+    # DONE wording with no evidence is not a pass (Sol pass 4 E).
+    open(os.path.join(tdir, "06-image-prompts.md"), "w").write(
+        "# Ticket 06\nStatus: DONE\nOwner: agent\n\n## Acceptance criteria\n- [x] met\n"
+        "## Critic verification\n- Reviewer: r\n- Critic verdict: PASS (reviewer: r)\n")
+    p = run("check", "--run-id", run_id)
+    assert p.returncode == 1 and "evidence" in p.stdout.lower(), (p.returncode, p.stdout)
 
     # The scaffolding and status commands must work, not crash: they share the parser.
     p_new = run("new", "--run-id", "20261229-120100-personal-cli2")

@@ -683,6 +683,15 @@ def record_factcheck(rdir, claims, reviewer):
 
 
 _PAST_TENSE = re.compile(r"\b[a-z]{3,}ed\b")
+# Irregular past tenses: 'Rome fell', 'Jesus rose', 'the empire split' carry history
+# exactly as 'burned' does, and no suffix rule can see them.
+_IRREGULAR_PAST = re.compile(
+    r"\b(?:was|were|had|did|said|went|came|got|made|took|gave|found|told|left|felt|kept|"
+    r"held|began|brought|thought|fought|caught|taught|bought|sought|built|lost|sent|met|"
+    r"paid|led|read|heard|meant|sold|shot|stood|sat|won|ran|rose|fell|spoke|broke|drove|"
+    r"wrote|grew|knew|threw|drew|flew|ate|drank|sang|swam|slept|spent|stuck|swung|woke|"
+    r"wore|split|cut|hit|put|set|hurt|let|shut|cost|spread|became|died|saw|chose|rose)\b",
+    re.I)
 _SENTENCE_OPENERS = set("""the a an this that these those it its they them their we our you your i he she
 his her there here another other some many most each every nobody someone everyone people
 then so and but or because when while after before since now today however although""".split())
@@ -707,7 +716,7 @@ def assertions(text):
         first = words[0] if words else ""
         named_subject = (first[:1].isupper() and len(first) > 2
                          and first.lower() not in _SENTENCE_OPENERS)
-        historical = bool(_PAST_TENSE.search(s)) and (
+        historical = (bool(_PAST_TENSE.search(s)) or bool(_IRREGULAR_PAST.search(s))) and (
             bool(mid_caps) or bool(years) or named_subject)
         if nums or refs or years or historical:
             out.append({"text": s, "numbers": nums, "refs": refs})
@@ -715,14 +724,18 @@ def assertions(text):
 
 
 def coverage_problems(body, rows):
-    """Every assertion needs a row whose claim is a substring of it and names its numbers."""
+    """Every assertion needs a row bound to it: the row's claim must quote the whole
+    assertion, so one shared substring (the single `11`) cannot 'cover' two unrelated
+    occurrences, and a row always names the exact sentence it approved."""
     problems = []
     claims = [(_norm_claim(r.get("claim")), number_tokens(r.get("claim")))
               for r in rows if isinstance(r, dict)]
     for a in assertions(body):
-        hit = [(c, nums) for c, nums in claims if c and c in _norm_claim(a["text"])]
+        full = _norm_claim(a["text"])
+        hit = [(c, nums) for c, nums in claims if c and full and full in c]
         if not hit:
-            problems.append("assertion has no fact-check row: %r" % a["text"][:80])
+            problems.append("assertion has no fact-check row quoting it in full: %r"
+                            % a["text"][:80])
             continue
         covered = set()
         for _c, nums in hit:

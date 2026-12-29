@@ -161,8 +161,13 @@ def aggregate_receipt(rdir, model=None, reference=None):
             missing.append(rel or "?")
             continue
         w, h = _probe_size(path)
+        src = str(r.get("flow_src") or "")
+        if "=s0" not in src:
+            problems.append("scene %s records no exact fetched full-size =s0 URL: a zip "
+                            "hash or member name is not the fetched source"
+                            % (r.get("scene") or "?"))
         rows.append({"scene": r.get("scene"), "file": rel, "sha256": _sha256(path),
-                     "width": w, "height": h, "flow_src": r.get("flow_src") or "",
+                     "width": w, "height": h, "flow_src": src,
                      "flow_filename": r.get("flow_filename") or ""})
     if missing:
         problems.append("scenes.json names file(s) that are not on disk: " + ", ".join(missing[:4]))
@@ -333,14 +338,16 @@ def run_provenance_problems(rdir, brief=None):
                 problems.append("scene %s recorded no height" % n)
         src = str(r.get("flow_src") or (row or {}).get("flow_src") or "")
         zip_sha = str((receipt.get("download") or {}).get("zip_sha256") or "")
-        if str(receipt.get("source") or "") == "flow-url":
-            if not src or "=s0" not in src:
-                problems.append("scene %s URL is not the full-size =s0 fetch" % n)
-        elif not re.fullmatch(r"[0-9a-f]{64}", zip_sha):
-            problems.append("scene %s has no exact fetched source: the receipt records no "
-                            "download zip hash" % n)
-        elif not str(r.get("flow_filename") or "").strip():
-            problems.append("scene %s records no archive member name for the zip it came from" % n)
+        # The exact fetched full-size URL is required on every route: an archive hash
+        # identifies the container, never the source the image was fetched from.
+        if not src or "=s0" not in src:
+            problems.append("scene %s records no exact fetched full-size =s0 URL" % n)
+        if str(receipt.get("source") or "") != "flow-url":
+            if not re.fullmatch(r"[0-9a-f]{64}", zip_sha):
+                problems.append("scene %s has no exact fetched source: the receipt records no "
+                                "download zip hash" % n)
+            elif not str(r.get("flow_filename") or "").strip():
+                problems.append("scene %s records no archive member name for the zip it came from" % n)
     problems.extend(meaning_check_problems(rdir, brief))
     return problems
 
