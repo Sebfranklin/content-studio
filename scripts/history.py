@@ -104,8 +104,12 @@ CORPUS_DIRS = [
 CORPUS_MIN_OVERLAP = IDEA_OVERLAP  # 0.5
 
 
-def corpus_topics(track=None):
-    """Idea strings from every run's brief.json, newest first."""
+def corpus_topics(track=None, exclude_run=""):
+    """Idea strings from every run's brief.json, newest first.
+
+    exclude_run: a run's own brief must never count as a duplicate of the draft
+    it produced - the draft is derived from that brief, so the self-overlap is
+    guaranteed and the check would block every fresh run."""
     out = []
     seen = set()
     for base in CORPUS_DIRS:
@@ -120,6 +124,8 @@ def corpus_topics(track=None):
             if not idea or idea in seen:
                 continue
             if track and d.get("track") and d.get("track") != track:
+                continue
+            if exclude_run and name == exclude_run:
                 continue
             seen.add(idea)
             out.append({"run": name, "idea": idea,
@@ -145,7 +151,7 @@ def _sig_stemmed(text):
     return out
 
 
-def corpus_overlap(topic, hook=""):
+def corpus_overlap(topic, hook="", exclude_run=""):
     """Best idea-overlap of topic/hook against the run corpus. Returns list of hits.
 
     Stemmed so "damages" matches "damage" and "lives" matches "live": without it the
@@ -154,7 +160,7 @@ def corpus_overlap(topic, hook=""):
     if len(words) < 3:
         return []
     hits = []
-    for c in corpus_topics():
+    for c in corpus_topics(exclude_run=exclude_run):
         prev = _sig_stemmed(c["idea"])
         if not prev:
             continue
@@ -235,7 +241,7 @@ def cmd_check(a):
     # Corpus check: a thin ledger must never read as a clean bill. Any run-brief idea that
     # overlaps the query blocks, and names its run folder so a human can open it.
     ledger_n = len(rows)
-    corpus = corpus_overlap(a.topic, a.hook)
+    corpus = corpus_overlap(a.topic, a.hook, exclude_run=a.run)
     for c in corpus:
         reasons.append(f"corpus duplicate {int(c['overlap']*100)}% run {c['run']} ({c['date']}): {c['idea'][:80]}")
         matches.append({"id": c["run"], "date": c["date"], "status": "corpus", "reason": "corpus", "topic": c["idea"]})
@@ -287,6 +293,7 @@ def main():
     c.add_argument("--topic", required=True)
     c.add_argument("--hook", required=True)
     c.add_argument("--example", default="")
+    c.add_argument("--run", default="")
     c.add_argument("--days", type=int, default=30)
     c.set_defaults(fn=cmd_check)
     lg = sub.add_parser("log")

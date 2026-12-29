@@ -579,7 +579,8 @@ def cmd_draft(args):
         brief.setdefault("alters", []).append(args.note[:300])
         write_json(os.path.join(rdir, "brief.json"), brief)
     rc, h = run_script("history.py", ["check", "--track", brief.get("track", "personal"),
-                                      "--topic", (brief.get("idea") or "")[:80], "--hook", hook], 30)
+                                      "--topic", (brief.get("idea") or "")[:80], "--hook", hook,
+                                      "--run", args.run_id], 30)
     write_json(os.path.join(rdir, "history_check.json"), h)
     if h.get("blocked"):
         return out({"ok": False, "blocked": True, "reasons": h.get("reasons", [])}, 2)
