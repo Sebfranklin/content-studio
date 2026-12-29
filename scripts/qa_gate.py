@@ -286,6 +286,38 @@ def file_hash(path):
     return h.hexdigest()
 
 
+def write_spoken_files(rdir):
+    """Write 04_script.md and 07_tts.txt from ONE approved spoken body.
+
+    The script is a derivative of the approved draft, not a hand-edited second source
+    (§R2). If the draft is gone, the tts file is rebuilt from the script that exists."""
+    draft_path = os.path.join(rdir, "04_draft.json")
+    if os.path.isfile(draft_path):
+        try:
+            wrapper = json.load(open(draft_path, encoding="utf-8"))
+        except Exception as e:
+            return {"ok": False, "error": "04_draft.json unreadable: " + str(e)[:120]}
+        draft = wrapper.get("draft", wrapper) if isinstance(wrapper, dict) else {}
+        body = spoken_body(draft)
+        origin = "04_draft.json"
+    else:
+        body = script_body(rdir)
+        origin = SCRIPT
+    if not body:
+        return {"ok": False, "error": "no spoken body to write: no 04_draft.json and no 04_script.md"}
+    if origin == "04_draft.json":
+        header = ("# 04_script.md\n\nRun: `%s`\n\n"
+                  "<!-- written by qa_gate.write_spoken_files from 04_draft.json; "
+                  "edit the draft, not this file -->\n\n## Spoken script (display spelling)\n\n"
+                  % os.path.basename(os.path.realpath(rdir)))
+        with open(os.path.join(rdir, SCRIPT), "w", encoding="utf-8") as f:
+            f.write(header + body + "\n")
+    with open(os.path.join(rdir, TTS), "w", encoding="utf-8") as f:
+        f.write(body + "\n")
+    return {"ok": True, "origin": origin, "script": body_hash(body),
+            "tts": body_hash(tts_body(rdir)), "words": len(body.split())}
+
+
 def lineage(rdir):
     """Every hash a downstream approval depends on, read off the files themselves."""
     from datetime import datetime, timezone
@@ -313,6 +345,27 @@ def _words_text(rdir):
     if not isinstance(rows, list):
         return ""
     return " ".join(str(r.get("text") or r.get("word") or "") for r in rows if isinstance(r, dict))
+
+
+def draft_script_problems(rdir):
+    """QA must evaluate the body that ships: 04_script.md == the draft's spoken body.
+
+    On e541 QA hashed 04_draft.json while a hand-edited 04_script.md was voiced (§D4),
+    so the only automated quality gate reviewed words nobody heard."""
+    draft_path = os.path.join(rdir, "04_draft.json")
+    if not os.path.isfile(draft_path) or not os.path.isfile(os.path.join(rdir, SCRIPT)):
+        return []
+    try:
+        wrapper = json.load(open(draft_path, encoding="utf-8"))
+    except Exception:
+        return []
+    draft = wrapper.get("draft", wrapper) if isinstance(wrapper, dict) else {}
+    approved = spoken_body(draft)
+    written = script_body(rdir)
+    if approved and written and body_hash(approved) != body_hash(written):
+        return ["04_script.md is not the approved spoken body: it differs from 04_draft.json, "
+                "so QA evaluated words that were never voiced"]
+    return []
 
 
 def record_lineage(rdir):
@@ -355,6 +408,7 @@ def lineage_problems(rdir):
     else:
         problems.append("no 05_qa.json: the spoken script has no recorded approval (lineage missing)")
         return problems, notes
+    problems.extend(draft_script_problems(rdir))
     rec = qa.get("lineage") or {}
     if not isinstance(rec, dict) or not rec:
         problems.append("05_qa.json holds no script/TTS/voice/STT lineage record")
@@ -650,7 +704,7 @@ def ensure_current_qa(rdir):
     hash_match = has_existing and existing.get("draft_hash") == sig
     stale = has_existing and not legacy_pass and not hash_match
     res = evaluate(draft, facts, track)
-    failures = list(res["failures"])
+    failures = list(res["failures"]) + draft_script_problems(rdir)
     warnings = list(res["warnings"])
     passed = bool(res["passed"]) and not stale and (not has_existing or legacy_pass or hash_match)
     if stale:
@@ -660,6 +714,8 @@ def ensure_current_qa(rdir):
     qa = {"passed": passed, "failures": failures, "warnings": warnings,
           "checks": res["checks"],
           "draft_hash": (existing.get("draft_hash") or "") if stale else sig}
+    if existing.get("lineage"):
+        qa["lineage"] = existing["lineage"]   # never wipe an approval on a re-check
     try:
         write_json(qa_path, qa)
     except Exception:

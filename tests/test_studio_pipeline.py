@@ -756,6 +756,39 @@ def test_spoken_lineage_and_numeric_gate():
     assert any("275" in p and "2075" in p for p in problems), problems
     assert any("Word token differences" in d for d in notes.get("script_vs_stt", [])), notes
 
+    # 04_script.md and 07_tts.txt come from the same approved spoken body, not from a
+    # hand edit. Regenerating them from the draft yields identical words.
+    stt = json.load(open(os.path.join(rdir, "audio", "stt-words.json")))
+    next(w for w in stt["words"] if w["text"] == "275")["text"] = "2,075"
+    json.dump(stt, open(os.path.join(rdir, "audio", "stt-words.json"), "w"))
+    res = qa_gate.write_spoken_files(rdir)
+    assert res["ok"], res
+    assert qa_gate.script_body(rdir) == qa_gate.tts_body(rdir), "script and tts disagree"
+    assert "2,075 American adults" in qa_gate.script_body(rdir)
+    qa_gate.record_lineage(rdir)
+    assert render_video.lineage_gate(rdir)[0] == []
+
+    # QA evaluates the body it approved: a hand-edited script is not that body.
+    assert qa_gate.draft_script_problems(rdir) == []
+    open(os.path.join(rdir, "04_draft.json"), "w").write(json.dumps(
+        {"draft": {"format": "short_video",
+                   "script": "A different spoken body entirely, written later."}}))
+    assert any("not the approved spoken body" in p
+               for p in qa_gate.draft_script_problems(rdir))
+    passed, qa2 = qa_gate.ensure_current_qa(rdir)
+    assert not passed and any("not the approved spoken body" in f
+                              for f in qa2["failures"]), qa2["failures"]
+    os.remove(os.path.join(rdir, "04_draft.json"))
+
+    # The gate is the pre-render one, not a helper: validate() refuses this run.
+    ok, problems, _, _ = render_video.validate(rdir)
+    assert not ok
+    stt = json.load(open(os.path.join(rdir, "audio", "stt-words.json")))
+    next(w for w in stt["words"] if w["text"] == "2,075")["text"] = "275"
+    json.dump(stt, open(os.path.join(rdir, "audio", "stt-words.json"), "w"))
+    ok, problems, _, _ = render_video.validate(rdir)
+    assert any("2075" in p and "275" in p for p in problems), problems
+
     # A run with no lineage record at all is a missing approval, not a pass.
     os.remove(os.path.join(rdir, "05_qa.json")) if os.path.exists(
         os.path.join(rdir, "05_qa.json")) else None
@@ -800,6 +833,14 @@ def test_ticket_prerequisites_and_delivery_order():
     open(os.path.join(rdir, "tickets", "06-image-prompts.md"), "w").write(
         _ticket_text("06-image-prompts.md", "DONE"))
     assert rl.ticket_problems(rdir, rl.TICKETS[:11]) == []
+
+    # A stage-scoped check names only the ticket that stage owns.
+    assert rl.stage_problems(rdir, "captions") == []
+    open(os.path.join(rdir, "tickets", "08-captions-sync.md"), "w").write(
+        _ticket_text("08-captions-sync.md", "DONE", ticked=False))
+    assert any("08-captions-sync.md" in p for p in rl.stage_problems(rdir, "captions"))
+    open(os.path.join(rdir, "tickets", "08-captions-sync.md"), "w").write(
+        _ticket_text("08-captions-sync.md", "DONE"))
 
     # Delivery order: 00-10 done and 12 reviewed before publishing; 11 only after the
     # remote check; 12 finishes with the final delivery confirmation. No circular wait.
@@ -980,6 +1021,25 @@ def test_sound_receipt_uses_final_measurements():
     assert any("SFX" in p for p in silent), silent
     assert render_video.sound_problems(-14.0, -2.0, planned_sfx=3, cue_count=3) == []
     assert render_video.sound_problems(-13.2, -1.6, planned_sfx=0, cue_count=0) == []
+
+    # A reused film is only sound-complete if a measured receipt is bound to its hash.
+    base0 = _dir("sound-receipt")
+    rdir0 = make_run(base0, "run-sr")
+    film = os.path.join(rdir0, "out", "film-hevc.mp4")
+    os.makedirs(os.path.dirname(film), exist_ok=True)
+    open(film, "wb").write(b"film" * 200)
+    assert any("receipt" in p for p in render_video.sound_receipt_problems(rdir0, film, 0))
+    render_video.write_sound_receipt(rdir0, film, measured={
+        "integrated_lufs": -14.1, "true_peak_dbtp": -1.8},
+        planned_sfx=0, cues=0)
+    assert render_video.sound_receipt_problems(rdir0, film, 0) == []
+    # A run whose plan promises SFX is not sound-complete on a cue-less receipt.
+    assert any("SFX" in p for p in render_video.sound_receipt_problems(rdir0, film, 1))
+    # A different file at the same path invalidates the receipt.
+    open(film, "wb").write(b"re-encoded film")
+    assert any("receipt" in p or "stale" in p
+               for p in render_video.sound_receipt_problems(rdir0, film, 0))
+    shutil.rmtree(base0, ignore_errors=True)
 
     # The real measurement function reads a real encoded file, audio only.
     base = _dir("sound")

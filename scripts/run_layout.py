@@ -404,6 +404,14 @@ def ticket_problems(rdir: str, names=None, require_done: bool = True) -> list:
     return problems
 
 
+def stage_problems(rdir: str, stage: str) -> list:
+    """The tickets one stage owns, checked the same way render and delivery check them."""
+    name = STAGE_TICKET.get(stage)
+    if not name:
+        return ["no ticket for stage " + str(stage)]
+    return ticket_problems(rdir, [name])
+
+
 def record_review(rdir: str, name: str, verdict: str, reviewer: str, note: str = "") -> dict:
     """Write the reviewer's own PASS/FAIL. The status is left alone: a reviewer
     records a judgement, it does not close the ticket."""

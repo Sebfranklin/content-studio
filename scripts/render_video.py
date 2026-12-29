@@ -179,6 +179,43 @@ def file_sha256(path):
     return h.hexdigest()
 
 
+SOUND_RECEIPT = os.path.join("out", "sound.json")
+
+
+def write_sound_receipt(rdir, video, measured, planned_sfx=0, cues=0):
+    """Persist what ebur128 said about THIS file: hash first, numbers second."""
+    receipt = {"video": os.path.basename(video), "sha256": file_sha256(video),
+               "integrated_lufs": measured.get("integrated_lufs"),
+               "true_peak_dbtp": measured.get("true_peak_dbtp"),
+               "planned_sfx": int(planned_sfx), "cues": int(cues),
+               "problems": sound_problems(measured.get("integrated_lufs"),
+                                          measured.get("true_peak_dbtp"),
+                                          planned_sfx, cues),
+               "measured_at": measured.get("measured_at") or layout.now_iso()}
+    layout.atomic_write_json(os.path.join(rdir, SOUND_RECEIPT), receipt)
+    return receipt
+
+
+def sound_receipt_problems(rdir, video, planned_sfx=0):
+    """A reused film needs a measured receipt for the bytes being reused.
+
+    Without this, a re-encoded or older file inherits the loudness of whatever was
+    measured last (§D7). Missing, stale or out-of-tolerance all block sound DONE."""
+    path = os.path.join(rdir, SOUND_RECEIPT)
+    rec = layout.read_json(path, None)
+    if not isinstance(rec, dict) or not rec:
+        return ["no measured sound receipt (out/sound.json) for the reused film"]
+    if not os.path.isfile(video):
+        return ["reused film is missing: " + os.path.basename(video)]
+    if rec.get("sha256") != file_sha256(video):
+        return ["sound receipt is stale: it was measured on a different file (hash mismatch)"]
+    problems = list(rec.get("problems") or [])
+    if planned_sfx and not rec.get("cues"):
+        problems.append("plan lists %d timed SFX but the sound receipt records no cue"
+                        % int(planned_sfx))
+    return problems
+
+
 def lineage_gate(rdir):
     """Script/TTS/voice/STT lineage and the number the audience will read."""
     import qa_gate
@@ -778,7 +815,8 @@ def planned_sfx_count(rdir):
     return 1 if re.search(r"(?i)\btimed sfx\b|\bsfx cue", text) else 0
 
 
-def delivery_outcome(rdir, out_dir, video, caption, args, checks=None, sound=None):
+def delivery_outcome(rdir, out_dir, video, caption, args, checks=None, sound=None,
+                     planned_sfx=None):
     """Write the pack, measure the sound, and decide whether this is a delivery.
 
     Nothing here publishes: publication goes through the setup's here-now client and
@@ -800,13 +838,30 @@ def delivery_outcome(rdir, out_dir, video, caption, args, checks=None, sound=Non
     problems = delivery_receipt_problems(record, video_path=video, pack_path=pack["path"])
 
     sound_report = None
+    if sound is None and planned_sfx is not None:
+        # Reuse: trust only a receipt measured on these exact bytes, or measure now.
+        sound_probs = sound_receipt_problems(rdir, video, planned_sfx)
+        if sound_probs:
+            measured = measure_loudness(video)
+            write_sound_receipt(rdir, video, measured, planned_sfx, 0)
+            sound_probs = sound_receipt_problems(rdir, video, planned_sfx)
+        sound_report = {"reused": True, "problems": sound_probs}
+        if sound_probs:
+            layout.mark_stage(rdir, "sound", False, sound_probs,
+                              note="reused film, no matching sound receipt")
+        else:
+            rec = layout.read_json(os.path.join(rdir, SOUND_RECEIPT), {}) or {}
+            layout.mark_stage(rdir, "sound", True,
+                              ["measured %.1f LUFS integrated, %.1f dBTP true peak"
+                               % (rec.get("integrated_lufs") or 0, rec.get("true_peak_dbtp") or 0),
+                               "file sha256 " + str(rec.get("sha256"))])
     if sound:
         measured, planned, cues = sound
         sound_probs = sound_problems(measured.get("integrated_lufs"),
                                      measured.get("true_peak_dbtp"), planned, cues)
         sound_report = {"measured": measured, "planned_sfx": planned, "cues": cues,
                         "problems": sound_probs}
-        layout.atomic_write_json(os.path.join(out_dir, "sound.json"), sound_report)
+        write_sound_receipt(rdir, video, measured, planned, cues)
         if sound_probs:
             layout.mark_stage(rdir, "sound", False, sound_probs,
                               note="measured on the final file")
@@ -885,7 +940,8 @@ def main(argv):
         if not problems:
             caption = open(os.path.join(rdir, layout.CAPTION), encoding="utf-8").read().strip()
             write_page(out_dir, os.path.basename(hevc_path), caption, slug)
-            delivery = delivery_outcome(rdir, out_dir, hevc_path, caption, a)
+            delivery = delivery_outcome(rdir, out_dir, hevc_path, caption, a,
+                                        planned_sfx=planned_sfx_count(rdir))
             return j({"ok": True, "stage": "reused", "video": hevc_path,
                       "page": os.path.join(out_dir, "index.html"), "output": checks,
                       "delivered": delivery["delivered"],

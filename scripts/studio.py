@@ -516,6 +516,18 @@ def cmd_hooks(args):
     return out({"ok": True, "run_id": args.run_id, "hooks": hooks})
 
 
+def approve_spoken(rdir):
+    """A passed draft IS the spoken body: write 04_script.md and 07_tts.txt from it and
+    record their hashes, so the script the critic reads is the script the voice speaks.
+
+    Before this, the script was a hand edit nobody hashed and QA reviewed the draft (§D4)."""
+    import qa_gate
+    res = qa_gate.write_spoken_files(rdir)
+    if res.get("ok"):
+        res["lineage"] = qa_gate.record_lineage(rdir).get("lineage")
+    return res
+
+
 def cmd_draft(args):
     rdir, brief, _, hooks = load_run(args.run_id)
     set_stage(rdir, "draft_started")
@@ -536,6 +548,8 @@ def cmd_draft(args):
                   "--track", brief.get("track", "personal")]
         qa_cmd += ["--no-llm"] if getattr(args, "no_llm", False) else ["--auto-rewrite"]
         rc, qa = run_script("qa_gate.py", qa_cmd, 300)
+        if qa.get("passed"):
+            approve_spoken(rdir)
         mark(rdir, "draft", bool(qa.get("passed")),
              ["04_draft.json written (external)", "qa passed=%s" % bool(qa.get("passed"))])
         return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "external": True,
@@ -566,6 +580,8 @@ def cmd_draft(args):
     rc, qa = run_script("qa_gate.py", qa_cmd, 300)
     wrap = read_json(os.path.join(rdir, "04_draft.json"), {}) or {}
     draft = wrap.get("draft", wrap) if isinstance(wrap, dict) else {}
+    if qa.get("passed"):
+        approve_spoken(rdir)
     mark(rdir, "draft", bool(qa.get("passed")),
          ["04_draft.json hook %s" % idx, "qa passed=%s" % bool(qa.get("passed"))])
     return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "hook": hook,
