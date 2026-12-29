@@ -400,7 +400,9 @@ def run_draft(run_id, hook_index, tier="asap"):
     if fmt in ("short_video", "short-video", "shorts"):
         sys_prefix += "\nFormat-specific: short video for TikTok; script length chosen from the brief or the story (no fixed template length); tri-layer SEO keyword."
     elif fmt in ("carousel", "single_card", "carousel_1x1"):
-        sys_prefix += "\nFormat-specific: storyboard slides; number of slides is dynamic from the story/brief (no fixed template count); every slide looks visually distinct, no numbered cookie-cutter template; image prompts are text-free, include ratio/light/ANIMATION ANCHORS and reserve calm negative space; never force a fixed palette."
+        sc = brief.get("slide_count")
+        sc_note = f" The brief sets exactly {sc} slides - obey it." if sc else ""
+        sys_prefix += "\nFormat-specific: storyboard slides; number of slides is dynamic from the story/brief (no fixed template count); every slide looks visually distinct, no numbered cookie-cutter template; image prompts are text-free, include ratio/light/ANIMATION ANCHORS and reserve calm negative space; never force a fixed palette." + sc_note
     tail = {
         "task": "draft",
         "track": track,
@@ -416,6 +418,8 @@ def run_draft(run_id, hook_index, tier="asap"):
         "ratio_from_brief": brief.get("ratio") or "",
         "style_from_brief": brief.get("custom_style") or "",
     }
+    if brief.get("slide_count"):
+        tail["slide_count"] = brief["slide_count"]
     if brief.get("repo_seed"):
         tail["repo_seed"] = brief["repo_seed"]
     if brief.get("alters"):
