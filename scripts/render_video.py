@@ -504,7 +504,7 @@ def main(argv):
 
     # Reuse is a delivery path, so it passes the same validator as a fresh encode:
     # an old 20 MB H.264 file must never be handed over just because it has audio.
-    if a.skip_existing and os.path.isfile(hevc_path):
+    if a.skip_existing and not a.no_encode and os.path.isfile(hevc_path):
         checks, problems = check_delivery(hevc_path, voice_dur, a.max_mb)
         if not problems:
             caption = open(os.path.join(rdir, layout.CAPTION), encoding="utf-8").read().strip()

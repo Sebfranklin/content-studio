@@ -267,10 +267,16 @@ def normalize(rdir: str, copy_legacy: bool = True) -> dict:
         if len(cands) == 1:
             voice_src = cands[0]
 
-    # 3. audio/stt-words.json: the transcript is validated here, not after a copy.
+    # 3. audio/stt-words.json: detect conflicting transcripts and validate before any write.
     canon_words = os.path.join(rdir, WORDS)
-    source = _candidates(rdir, "words")
-    source = source[0] if source else None
+    w_cands = _candidates(rdir, "words")
+    if len(w_cands) > 1:
+        digests = {sha256_file(os.path.join(rdir, c)) for c in w_cands}
+        if len(digests) > 1:
+            conflicts.append({"target": WORDS, "copies": w_cands,
+                              "why": "two different transcripts; keep the delivered one"})
+            w_cands = []
+    source = w_cands[0] if w_cands else None
     canon = None
     if source:
         try:
