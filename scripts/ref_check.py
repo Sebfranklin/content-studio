@@ -143,6 +143,19 @@ def _generation_problems(doc, rdir, run_id):
             or stamp(capture.get('captured_at')) is None or not capture.get('paragraphs')):
         problems.append('selector verification capture missing or not hash/project/date/contract bound')
         return problems
+    import hashlib
+    compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+    artifact_ref = record.get('artifact') or {}
+    artifact_path = str(artifact_ref.get('path') or '')
+    artifact = _read(artifact_path, {}) or {}
+    expected_artifact = dict(schema=1, raw_path=record.get('path'), raw_sha256=record.get('sha256'),
+                             project_url=project, selector=selector, captured_at=capture.get('captured_at'),
+                             paragraph_set_sha256=hashlib.sha256(compact(capture['paragraphs'])).hexdigest(),
+                             observed_ancestors=[[p.get('node')] + p.get('ancestors',[]) for p in capture['paragraphs']])
+    if (not os.path.isfile(artifact_path) or _sha256(artifact_path) != artifact_ref.get('sha256')
+            or artifact != expected_artifact):
+        problems.append('selector verification artifact missing, tampered or not derived from raw paragraph/ancestor set')
+        return problems
     messages = []
     observed_batch = None
     def completion_time(p):
@@ -151,12 +164,12 @@ def _generation_problems(doc, rdir, run_id):
     for p in sorted(capture['paragraphs'], key=completion_time):
         nodes = [p.get('node') or {}] + (p.get('ancestors') or [])
         ancestors = nodes[1:]
-        if (nodes[0].get('tag') != 'P' or nodes[0].get('role', 'absent') is not None
+        if (nodes[0].get('tag') != 'P' or nodes[0].get('role', 'absent') not in (None, 'assistant')
                 or len(ancestors) < 2 or ancestors[0].get('class') != 'markdown-container'
                 or ancestors[0].get('tag') != 'DIV' or ancestors[1].get('tag') != 'FLOW-MARKDOWN-CONTENT'
                 or not any(n.get('tag') == 'FLOW-A2UI-MESSAGE-RENDERER' for n in ancestors)
                 or not any(n.get('tag') == 'DIV' and n.get('class') == 'agent-message-content' for n in ancestors)
-                or not any('agent-row' in str(n.get('class') or '').split() for n in ancestors)
+                or not any(n.get('tag') == 'DIV' and {'agent-row','message-row'}.issubset(str(n.get('class') or '').split()) for n in ancestors)
                 or any('user-row' in str(n.get('class') or '').split() for n in ancestors) or p.get('quoted') is not False):
             problems.append('captured paragraph is not the observed unquoted assistant-row contract')
             continue
@@ -178,7 +191,10 @@ def _generation_problems(doc, rdir, run_id):
             continue
         def field(key):
             return next((n[key] for n in nodes if n.get(key)), None)
-        messages.append(dict(role='assistant', text=text, project_url=project,
+        messages.append(dict(role=nodes[0].get('role'),
+                             sender_evidence='role:assistant' if nodes[0].get('role') == 'assistant' else 'class:agent-row',
+                             sender_path=[dict(tag=n.get('tag'), **{'class':n.get('class')}, role=n.get('role')) for n in nodes],
+                             text=text, project_url=project,
                              message_id=field('message_id'), session_id=field('session_id'),
                              completed_at=field('completed_at')))
         entry = dict(model='nano-banana-'+model, scenes=list(range(int(first),int(last)+1)), text=text)
@@ -190,12 +206,33 @@ def _generation_problems(doc, rdir, run_id):
         observed_batch = entry
     if batch != observed_batch or gen.get('messages') != messages:
         problems.append('generation batch/messages do not match captured completion evidence')
-    binding = gen.get('binding') or {}
-    start, end = stamp(binding.get('started_at')), stamp(capture.get('captured_at'))
-    if (binding.get('run_id') != run_id or binding.get('project_url') != project
-            or not binding.get('session_id') or start is None or end is None or start > end):
-        problems.append('generation session binding missing or belongs to another run/project')
-    if not messages or any(not m['message_id'] or m['session_id'] != binding.get('session_id')
+    transaction_ref = gen.get('transaction') or {}
+    transaction_path = str(transaction_ref.get('path') or '')
+    transaction = _read(transaction_path, {}) or {}
+    try:
+        lease = json.loads(transaction.get('lease_snapshot') or '{}')
+        start = float(transaction.get('lease_epoch'))
+    except (ValueError, TypeError):
+        lease, start = {}, None
+    end = stamp(capture.get('captured_at'))
+    times = [start, stamp(transaction.get('started_at')), end,
+             stamp(transaction.get('download_started_at')), stamp(transaction.get('downloaded_at'))]
+    zip_sha = doc.get('zip_sha256') or (doc.get('download') or {}).get('zip_sha256')
+    if (not os.path.isfile(transaction_path) or _sha256(transaction_path) != transaction_ref.get('sha256')
+            or transaction.get('recorded_by') != 'flow_download_zip.mjs@2' or not transaction.get('transaction_id')
+            or transaction.get('run_id') != run_id or transaction.get('project_url') != project
+            or transaction.get('lease_owner') != run_id or lease.get('owner') != run_id
+            or lease.get('epoch') != transaction.get('lease_epoch')
+            or hashlib.sha256(str(transaction.get('lease_snapshot') or '').encode()).hexdigest() != transaction.get('lease_sha256')
+            or transaction.get('capture_sha256') != record.get('sha256')
+            or transaction.get('selector_artifact_sha256') != artifact_ref.get('sha256')
+            or transaction.get('zip_sha256') != zip_sha or transaction.get('count') != count
+            or transaction.get('batch') != batch or not transaction.get('session_id')
+            or any(t is None for t in times) or not start or start <= 0
+            or (start is not None and times[1] is not None and times[1]-start > 6*3600)
+            or any(a > b for a,b in zip(times,times[1:]) if a is not None and b is not None)):
+        problems.append('missing or invalid downloader-owned locked transaction receipt; hand-authored generation window is not proof')
+    if not messages or any(not m['message_id'] or m['session_id'] != transaction.get('session_id')
                            or stamp(m['completed_at']) is None or start is None or end is None
                            or not start <= stamp(m['completed_at']) <= end for m in messages):
         problems.append('completion lacks native message/session identity or is stale for this generation')

@@ -1105,6 +1105,39 @@ def test_critic_records_are_required():
 
 # ------------------------------------------------ task 7: Flow provenance receipts
 
+def _flow_text_proof(rdir, run_id, capture, zip_sha='a'*64):
+    """Synthetic text transaction fixture, not evidence of a live Flow download."""
+    capture_path = os.path.join(rdir, 'fixture-text-dom.json')
+    artifact_path = os.path.join(rdir, 'fixture-selector.json')
+    json.dump(capture, open(capture_path,'w'))
+    script = """
+import fs from 'node:fs';
+import {createSelectorVerification,messagesFromCapture,parseModelEvidence}
+ from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+const [raw,project,artifact]=process.argv.slice(1);
+const meta=createSelectorVerification(raw,project,artifact);
+const messages=messagesFromCapture(JSON.parse(fs.readFileSync(raw)));
+console.log(JSON.stringify({meta,messages,batch:parseModelEvidence(messages,meta).batch}));
+"""
+    p=subprocess.run(['node','--input-type=module','-e',script,capture_path,capture['project_url'],artifact_path],capture_output=True,text=True,check=True)
+    proof=json.loads(p.stdout)
+    lease=dict(owner=run_id,epoch=__import__('datetime').datetime.fromisoformat('2026-12-29T00:00:00+00:00').timestamp())
+    lease_bytes=json.dumps(lease)
+    tx=dict(recorded_by='flow_download_zip.mjs@2',transaction_id='synthetic-fixture-only',
+            run_id=run_id,project_url=capture['project_url'],lease_owner=run_id,lease_epoch=lease['epoch'],
+            lease_snapshot=lease_bytes,lease_sha256=__import__('hashlib').sha256(lease_bytes.encode()).hexdigest(),
+            started_at='2026-12-29T00:15:00Z',download_started_at='2026-12-29T01:01:00Z',downloaded_at='2026-12-29T01:02:00Z',
+            session_id='fixture-session',capture_sha256=proof['meta']['sha256'],
+            selector_artifact_sha256=proof['meta']['artifact']['sha256'],zip_sha256=zip_sha,
+            count=len(proof['batch']['scenes']),batch=proof['batch'])
+    tx_path=os.path.join(rdir,'fixture-transaction.json')
+    json.dump(tx,open(tx_path,'w'))
+    generation=dict(model=proof['batch']['model'],recorded_by='flow_download_zip.mjs@2',
+                    messages=proof['messages'],batch=proof['batch'],transaction=dict(path=tx_path,sha256=ref_check._sha256(tx_path)))
+    meta=dict(selector_verified=True,selectors=capture['selector'],verification=proof['meta'])
+    return meta,generation
+
+
 def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
                     reference=True, receipt=True, source="flow-project-zip"):
     """A run laid out exactly as flow_download_zip.mjs leaves it: real files on disk,
@@ -1127,15 +1160,7 @@ def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
     paragraph = capture['paragraphs'][0]
     paragraph['text'] = 'Generated scenes 1-1 with Nano Banana %s.' % model.removeprefix('nano-banana-')
     paragraph['node'].update(message_id='fixture-only', session_id='fixture-session', completed_at='2026-12-29T00:30:00Z')
-    capture_path = os.path.join(rdir, 'fixture-text-dom.json')
-    json.dump(capture, open(capture_path,'w'))
-    proof = dict(selector_verified=True, selectors=capture['selector'], verification=dict(
-        path=capture_path, sha256=ref_check._sha256(capture_path), project_url=capture['project_url'], captured_at=capture['captured_at']))
-    generation = dict(model=model, recorded_by='flow_download_zip.mjs',
-                      batch=dict(model=model, scenes=[1], text=paragraph['text']),
-                      messages=[dict(role='assistant',text=paragraph['text'],project_url=capture['project_url'],
-                                     message_id='fixture-only',session_id='fixture-session',completed_at='2026-12-29T00:30:00Z')],
-                      binding=dict(run_id=rid,project_url=capture['project_url'],session_id='fixture-session',started_at='2026-12-29T00:00:00Z'))
+    proof,generation = _flow_text_proof(rdir,rid,capture,zip_sha='b'*64)
     json.dump({"run_id": rid, "project_url": "https://flow.google.com/project/proj-1",
                "source": source, "count": 1, "zip_bytes": 1234,
                "zip_sha256": "b" * 64,
@@ -2374,6 +2399,11 @@ def test_flow_batch_and_evidence_consumers_text_only():
                 model_evidence=dict(selector_verified=True, selectors=raw['selector'], verification=verification),
                 generation=dict(model='nano-banana-2.1', recorded_by='fixture', binding=binding,
                                 messages=[message], batch=dict(model='nano-banana-2.1', scenes=[1,2], text=p['text'])))
+    meta,generation = _flow_text_proof(rdir,run_id,raw)
+    legacy=copy.deepcopy(good); legacy['model_evidence']=meta
+    assert any('transaction' in p for p in ref_check._generation_problems(legacy,rdir,run_id)), 'hand-authored generation window must not authorize proof'
+    good.update(model_evidence=meta,generation=generation)
+    evidence_path=meta['verification']['path']
     def save(doc):
         with open(os.path.join(rdir, ref_check.SCENES), 'w') as f:
             json.dump(doc, f)
@@ -2388,14 +2418,22 @@ def test_flow_batch_and_evidence_consumers_text_only():
         for ids in ([1], [1,1], [1,3], [1,2,3]):
             d=copy.deepcopy(good); d['generation']['batch']['scenes']=ids; mutations.append(d)
             d=copy.deepcopy(good); d['scenes']=[dict(rows[0], scene=n, file=rows[0]['file']) for n in ids]; mutations.append(d)
-        for key in ('batch', 'binding', 'messages'):
+        for key in ('batch', 'transaction', 'messages'):
             d=copy.deepcopy(good); del d['generation'][key]; mutations.append(d)
         d=copy.deepcopy(good); d['generation']['batch']['model']='nano-banana-3'; mutations.append(d)
         d=copy.deepcopy(good); del d['model_evidence']; mutations.append(d)
         d=copy.deepcopy(good); d['model_evidence']['verification']['sha256']='f'*64; mutations.append(d)
         d=copy.deepcopy(good); d['model_evidence']['verification']['project_url']='https://flow.google.com/project/other'; mutations.append(d)
-        d=copy.deepcopy(good); d['generation']['binding']['started_at']='2026-12-29T00:45:00Z'; mutations.append(d)
-        d=copy.deepcopy(good); d['generation']['binding']['session_id']='other'; mutations.append(d)
+        d=copy.deepcopy(good); d['model_evidence']['verification']['artifact']['sha256']='f'*64; mutations.append(d)
+        for key,value in [('lease_owner','other'),('lease_epoch',1),('session_id','other'),
+                          ('capture_sha256','f'*64),('zip_sha256','c'*64),
+                          ('download_started_at','2026-12-29T00:45:00Z'),('project_url','other')]:
+            d=copy.deepcopy(good)
+            tx=json.load(open(d['generation']['transaction']['path']));tx[key]=value
+            tx_path=os.path.join(rdir,'bad-transaction-%s.json'%key)
+            json.dump(tx,open(tx_path,'w'))
+            d['generation']['transaction']=dict(path=tx_path,sha256=ref_check._sha256(tx_path))
+            mutations.append(d)
         for d in mutations:
             save(d)
             assert not ref_check.aggregate_receipt(rdir)['ok'], d
@@ -2415,6 +2453,50 @@ def test_flow_batch_and_evidence_consumers_text_only():
         assert not ref_check.aggregate_receipt(rdir)['ok'], 'missing raw capture'
 
 
+def test_flow_sender_and_selector_evidence_text_only():
+    """Raw role and sender inference remain distinct; artifacts are reproducible."""
+    script = r'''
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';import assert from 'node:assert/strict';
+import {createSelectorVerification,verifyCompletionCapture,messagesFromCapture,parseModelEvidence,buildScenesDoc}
+ from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+const raw=JSON.parse(fs.readFileSync('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'));
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'flow-sender-text-'));let index=0;
+const digest=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+function fixture(role=null, row='agent-row message-row') {
+ const capture=structuredClone(raw);capture.paragraphs=capture.paragraphs.slice(0,1);
+ const p=capture.paragraphs[0];p.text='Generated scenes 1-1 with Nano Banana 2.1.';p.node.role=role;
+ p.ancestors.at(-1).class=row;
+ const file=path.join(dir,String(index++)+'.json');fs.writeFileSync(file,JSON.stringify(capture));
+ let meta=null;try{meta=createSelectorVerification(file,capture.project_url,file+'.artifact.json');}catch{}
+ return {capture,file,meta,messages:messagesFromCapture(capture)};
+}
+try {
+ for(const [role,source] of [[null,'class:agent-row'],['assistant','role:assistant']]) {
+  const f=fixture(role);assert(f.meta);assert.equal(f.messages[0].role,role);
+  assert.equal(f.messages[0].sender_evidence,source);assert(parseModelEvidence(f.messages,f.meta).batch);
+  assert.equal(parseModelEvidence(f.messages).batch,null);
+  const copy=f.file+'.second-artifact.json';createSelectorVerification(f.file,f.capture.project_url,copy);
+  assert.equal(fs.readFileSync(copy,'utf8'),fs.readFileSync(f.meta.artifact.path,'utf8'));
+ }
+ for(const [role,row] of [['user','user-row message-row'],[null,'unknown message-row'],['user','agent-row message-row']]) {
+  const f=fixture(role,row);assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ }
+ let f=fixture();f.messages[0].sender_evidence='role:assistant';assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ f=fixture();assert.equal(verifyCompletionCapture(f.meta,f.capture.project_url+'other'),null);
+ f=fixture();f.capture.selector='.unknown';fs.writeFileSync(f.file,JSON.stringify(f.capture));assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ f=fixture();const a=JSON.parse(fs.readFileSync(f.meta.artifact.path));a.selector='.unknown';fs.writeFileSync(f.meta.artifact.path,JSON.stringify(a));f.meta.artifact.sha256=digest(f.meta.artifact.path);assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ f=fixture();fs.unlinkSync(f.file);assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ f=fixture();const p=f.capture.paragraphs[0];p.node.message_id='fixture';p.node.session_id='fixture';p.node.completed_at='2026-12-29T00:30:00Z';fs.writeFileSync(f.file,JSON.stringify(f.capture));f.meta=createSelectorVerification(f.file,f.capture.project_url,f.file+'.artifact.json');f.messages=messagesFromCapture(f.capture);
+ const row={scene:1,sha256:'b'.repeat(64),width:1,height:1,flow_src:'https://example.test/opaque=s0',fetched:{ok:true,matches_landed:true,sha256:'b'.repeat(64)}};
+ const result={projectUrl:f.capture.project_url,count:1,zipSha:'a'.repeat(64),rows:[row],transcript:f.messages,collectorMeta:f.meta,generationBinding:{run_id:'test',project_url:f.capture.project_url,session_id:'fixture',started_at:'2020-01-01T00:00:00Z'}};
+ assert.match(buildScenesDoc({runId:'test',result}).error,/transaction receipt/);
+ console.log('PASS observed/inferred roles, raw sender path, reproducible artifacts, tampering and backdated-file rejection');
+} finally {fs.rmSync(dir,{recursive:true,force:true});}
+'''
+    p=subprocess.run(['node','--input-type=module','-e',script],capture_output=True,text=True,timeout=30)
+    assert p.returncode==0,p.stdout+p.stderr
+
+
 def test_flow_completion_dom_contract_text_only():
     """Real DOM collector against sanitized live text, without media or networking."""
     script = r'''
@@ -2424,7 +2506,7 @@ import { chromium } from '/data/home/drex-browser/node_modules/playwright-core/i
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { captureCompletionDOM, messagesFromCapture, verifyCompletionCapture,
+import { captureCompletionDOM, messagesFromCapture, verifyCompletionCapture, createSelectorVerification,
   COMPLETION_SELECTOR, parseModelEvidence, buildScenesDoc }
   from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(),'flow-dom-text-'));
@@ -2441,26 +2523,45 @@ try {
   assert.deepEqual(raw.paragraphs.map(p=>p.text), fixture.paragraphs.map(p=>p.text));
   assert.equal(raw.paragraphs.length,5);
   assert.equal(raw.paragraphs[0].node.role,null);
-  const messages = messagesFromCapture(raw);
-  const parsed = parseModelEvidence(messages);
+  const fixtureMeta=createSelectorVerification('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json',fixture.project_url,path.join(temp,'observed-verification.json'));
+  const messages=messagesFromCapture(fixture);
+  assert.equal(messages[0].role,null);
+  assert.equal(messages[0].sender_evidence,'class:agent-row');
+  const parsed = parseModelEvidence(messages,fixtureMeta);
   assert.equal(parsed.batch.model, 'nano-banana-2.1');
   assert.deepEqual(parsed.batch.scenes, Array.from({length:24}, (_,i)=>i+1));
   const row = {scene:1, sha256:'b'.repeat(64), width:1, height:1, flow_src:'https://example.test/opaque=s0', fetched:{ok:true, matches_landed:true, sha256:'b'.repeat(64)}};
   const fixturePath='/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json';
   const digest = p => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-  assert(verifyCompletionCapture({path:fixturePath,sha256:digest(fixturePath),
-    project_url:fixture.project_url,captured_at:fixture.captured_at},fixture.project_url));
-  async function assemble(count=24, mutate=()=>{}) {
+  assert(verifyCompletionCapture(fixtureMeta,fixture.project_url));
+  assert.equal(parseModelEvidence(messages).batch,null,'missing captured verification');
+  async function captureRecord() {
     const capture=await page.evaluate(captureCompletionDOM, COMPLETION_SELECTOR);
-    capture.project_url=fixture.project_url; // Isolated offline fixture, not a live project.
+    capture.project_url=fixture.project_url; // Offline fixture, not a live Flow project.
+    capture.captured_at='2026-12-29T01:00:00Z'; // Synthetic fixture clock, not a live capture claim.
     const p=path.join(temp,String(index++)+'.json');fs.writeFileSync(p,JSON.stringify(capture));
+    let meta=null;try {meta=createSelectorVerification(p,fixture.project_url,p+'.verification.json');} catch {}
+    return {capture,meta,messages:messagesFromCapture(capture)};
+  }
+  async function assemble(count=24, mutate=()=>{}) {
+    const {capture,meta,messages}=await captureRecord();
+    const batch=parseModelEvidence(messages,meta).batch;
+    const lease={owner:'text-only',epoch:Date.parse('2026-12-29T00:00:00Z')/1000};
+    const snapshot=JSON.stringify(lease);
+    const transaction={recorded_by:'flow_download_zip.mjs@2',transaction_id:'synthetic-fixture-only',
+      run_id:'text-only',project_url:fixture.project_url,lease_owner:lease.owner,lease_epoch:lease.epoch,
+      lease_snapshot:snapshot,lease_sha256:crypto.createHash('sha256').update(snapshot).digest('hex'),
+      started_at:new Date(Date.parse(capture.captured_at)-10).toISOString(),
+      download_started_at:new Date(Date.parse(capture.captured_at)+10).toISOString(),
+      downloaded_at:new Date(Date.parse(capture.captured_at)+20).toISOString(),
+      capture_sha256:meta?.sha256,selector_artifact_sha256:meta?.artifact?.sha256,
+      zip_sha256:'a'.repeat(64),count,batch,session_id:'fixture-session'};
     const result={projectUrl:fixture.project_url,count,zipSha:'a'.repeat(64),
       rows:Array.from({length:count},(_,i)=>({...row,scene:i+1})),
-      transcript:messagesFromCapture(capture),
-      collectorMeta:{path:p,sha256:digest(p),project_url:capture.project_url,captured_at:capture.captured_at},
-      generationBinding:{run_id:'text-only',project_url:fixture.project_url,
-        session_id:'fixture-session',started_at:'2026-01-01T00:00:00Z'}};
+      transcript:messages,collectorMeta:meta,fixtureTransaction:transaction};
     mutate(result);
+    const p=path.join(temp,String(index++)+'.transaction.json');fs.writeFileSync(p,JSON.stringify(transaction));
+    result.transactionRef={path:p,sha256:digest(p)};
     return buildScenesDoc({runId:'text-only',result});
   }
   assert.equal((await assemble()).ok,false,'historical fixture has no native generation identity');
@@ -2470,8 +2571,8 @@ try {
   await page.setContent(native('Generated scenes 1-24 with Nano Banana 2.1.'));
   assert.equal((await assemble()).ok,true,'exact fresh native-bound positive');
   assert.equal((await assemble(12)).ok,false,'batch cannot authorize subset');
-  assert.equal((await assemble(24,r=>r.generationBinding.project_url+='-other')).ok,false);
-  assert.equal((await assemble(24,r=>r.generationBinding.started_at='2026-12-29T00:45:00Z')).ok,false);
+  assert.equal((await assemble(24,r=>r.fixtureTransaction.project_url+='-other')).ok,false);
+  assert.equal((await assemble(24,r=>r.fixtureTransaction.lease_epoch=Date.parse('2026-12-29T00:45:00Z')/1000)).ok,false);
   assert.equal((await assemble(24,r=>r.collectorMeta.sha256='f'.repeat(64))).ok,false);
   await page.setContent(native('Generated scenes 1-24 with Nano Banana 2.1.','old')
     +native('Generated scenes 1-12 with Nano Banana 2.1.','new'));
@@ -2489,8 +2590,8 @@ try {
     `<div class="completion-message">${positive}</div>`,
   ]) {
     await page.setContent(body);
-    const transcript = messagesFromCapture(await page.evaluate(captureCompletionDOM, COMPLETION_SELECTOR));
-    assert.equal(parseModelEvidence(transcript).batch, null, body);
+    const record=await captureRecord();
+    assert.equal(parseModelEvidence(record.messages,record.meta).batch, null, body);
     assert.equal((await assemble()).ok, false, body);
   }
   for (const role of ['user', 'assistant-quoted', 'model', 'agent'])
