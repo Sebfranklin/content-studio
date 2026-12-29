@@ -630,12 +630,16 @@ def _norm_claim(text):
     return " ".join(re.findall(r"[a-z0-9]+", str(text).lower()))
 
 
-def record_factcheck(rdir, claims, reviewer):
-    """A source-linked fact-check record for ticket 04, biblical claims included.
+def record_factcheck(rdir, claims, reviewer, dispositions=None):
+    """A source-linked fact-check record for ticket 04 with a per-sentence
+    disposition ledger.
 
-    A claim is only a record of this script when the claim text appears in the spoken
-    body and names an opened https source. Every scripture reference the script makes
-    must be covered by a claim of its own (§D3, R7)."""
+    Every sentence occurrence of THIS script must be explicitly disposed: a fact
+    (needing an evidence row with an opened https source, a quoted snippet and a
+    retrieval time), a scripture reference (needing the exact reference and text,
+    bound to that sentence), or an opinion (explicitly labelled non-factual).
+    Absence from any heuristic is never approval; the ledger is bound to the
+    current script hash (§D3, R7)."""
     body = script_body(rdir)
     if not body:
         return {"ok": False, "error": "no 04_script.md to bind the fact-check to"}
@@ -661,14 +665,8 @@ def record_factcheck(rdir, claims, reviewer):
                      "source_quote": str(c.get("source_quote")
                                          or c.get("quoted_snippet") or "")[:400],
                      "retrieved_at": str(c.get("retrieved_at") or "")})
-    if not rows:
-        return {"ok": False, "error": "no claims: a fact-check with nothing checked is not a record"}
-    have = {_norm_claim(r["claim"]) for r in rows}
-    for ref in scripture_refs(body):
-        if not any(_norm_claim(ref) in h for h in have):
-            problems.append("scripture reference %r is not covered by a fact-check row" % ref)
-    # Per assertion, not per value: a row for one "11" is not a check of another (§D3).
-    problems.extend(coverage_problems(body, rows))
+    # The disposition ledger decides what was reviewed; nothing unreviewed passes.
+    problems.extend(disposition_problems(body, rows, dispositions))
     # An "opened" source is evidenced by what the reviewer read, not by a URL shape.
     for r in claims or []:
         quote = str((r or {}).get("source_quote") or (r or {}).get("quoted_snippet") or "")
@@ -680,94 +678,91 @@ def record_factcheck(rdir, claims, reviewer):
                             % str((r or {}).get("claim"))[:50])
     if problems:
         return {"ok": False, "error": "; ".join(problems[:4])}
+    ledger = [d for d in (dispositions or []) if isinstance(d, dict)]
     write_json(os.path.join(rdir, FACTCHECK_FILE),
                {"reviewer": reviewer, "verdict": "PASS", "claims": rows,
+                "dispositions": ledger,
                 "script_hash": body_hash(body), "at": lineage(rdir)["at"]})
-    return {"ok": True, "claims": len(rows)}
-
-
-_PAST_TENSE = re.compile(r"\b[a-z]{3,}ed\b")
-# Irregular past tenses: 'Rome fell', 'Jesus rose', 'the empire split' carry history
-# exactly as 'burned' does, and no suffix rule can see them.
-_IRREGULAR_PAST = re.compile(
-    r"\b(?:was|were|had|did|said|went|came|got|made|took|gave|found|told|left|felt|kept|"
-    r"held|began|brought|thought|fought|caught|taught|bought|sought|built|lost|sent|met|"
-    r"paid|led|read|heard|meant|sold|shot|stood|sat|won|ran|rose|fell|spoke|broke|drove|"
-    r"wrote|grew|knew|threw|drew|flew|ate|drank|sang|swam|slept|spent|stuck|swung|woke|"
-    r"wore|split|cut|hit|put|set|hurt|let|shut|cost|spread|became|died|saw|chose|rose)\b",
-    re.I)
-# Historical narration also happens in the present tense: 'Rome falls', 'Jesus rises'.
-_PRESENT = re.compile(
-    r"\b(?:falls?|rises?|stands?|remains?|dies|wins?|loses?|begins?|ends?|becomes?|rules?|"
-    r"reigns?|lives?|leads?|builds?|writes?|speaks?|returns?|marries?|fights?|spreads?|"
-    r"teaches?|preaches?|heals?|performs?|claims?|argues?|finds?|shows?|reveals?|"
-    r"predicts?|warns?|promises?|describes?|contains?|includes?|offers?|costs?|takes?|"
-    r"gives?|makes?|goes?|tells?|sends?|keeps?|holds?|brings?|buys?|sells?|sits?|runs?|"
-    r"comes?|walks?|loves?|hates?|says?)\b", re.I)
-_SENTENCE_OPENERS = set("""the a an this that these those it its they them their we our you your i he she
-his her there here another other some many most each every nobody someone everyone people
-then so and but or because when while after before since now today however although""".split())
+    return {"ok": True, "claims": len(rows), "dispositions": len(ledger)}
 
 
 def _sentences(text):
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+", str(text or "")) if s.strip()]
 
 
-def assertions(text):
-    """The script's factual assertions: the units a reviewer must actually check.
-
-    Each carries a stable occurrence id (`s<_sentence number>`), so two identical
-    sentences are two occurrences and one row can never stand for both. A number
-    value is not an assertion: the same `11` can appear in two unrelated sentences.
-    Each sentence carrying a number, a year, a scripture reference, or a past- or
-    present-tense claim about a named thing is its own unit."""
-    out = []
-    for i, s in enumerate(_sentences(text), 1):
-        nums = number_tokens(s)
-        refs = scripture_refs(s)
-        years = re.findall(r"\b(?:1[0-9]{3}|20[0-9]{2})\b", s)
-        words = re.findall(r"[A-Za-z']+", s)
-        mid_caps = [w for w in words[1:] if w[:1].isupper() and len(w) > 2]
-        first = words[0] if words else ""
-        named_subject = (first[:1].isupper() and len(first) > 2
-                         and first.lower() not in _SENTENCE_OPENERS)
-        narrated = ((_PAST_TENSE.search(s) or _IRREGULAR_PAST.search(s)
-                     or _PRESENT.search(s)) and
-                    (bool(mid_caps) or bool(years) or named_subject))
-        if nums or refs or years or narrated:
-            out.append({"id": "s%d" % i, "text": s, "numbers": nums, "refs": refs})
-    return out
-
-
-def coverage_problems(body, rows):
-    """Every assertion occurrence needs a row bound to it by occurrence id, quoting
-    that exact sentence: absent, duplicated or unrelated coverage is refused."""
+def disposition_problems(body, rows, dispositions):
+    """The per-sentence disposition ledger: every sentence occurrence of THIS script
+    is recorded fact, scripture or opinion, bound by occurrence id. Facts need an
+    evidence row; scripture an exact reference and text; opinions an explicit
+    non-factual label. A sentence with no disposition is unreviewed, not approved."""
     problems = []
-    smap = {("s%d" % i): _norm_claim(s) for i, s in enumerate(_sentences(body), 1)}
-    used = set()
+    sentences = _sentences(body)
+    smap = {("s%d" % i): _norm_claim(s) for i, s in enumerate(sentences, 1)}
+    seen, fact_occs = set(), set()
+    for d in dispositions or []:
+        if not isinstance(d, dict):
+            problems.append("each disposition must be an object with occurrence and kind")
+            continue
+        occ = str(d.get("occurrence") or "").strip()
+        kind = str(d.get("kind") or "").strip().lower()
+        if occ not in smap:
+            problems.append("disposition names occurrence %s, which is not in the script"
+                            % (occ or "?"))
+            continue
+        if occ in seen:
+            problems.append("occurrence %s is recorded more than once" % occ)
+            continue
+        seen.add(occ)
+        if kind == "fact":
+            fact_occs.add(occ)
+        elif kind == "scripture":
+            ref = str(d.get("reference") or "").strip()
+            text = str(d.get("text") or "").strip()
+            if not ref or not text:
+                problems.append("scripture disposition for %s records no exact "
+                                "reference/text" % occ)
+            elif _norm_claim(ref) not in smap[occ]:
+                problems.append("scripture disposition for %s names a reference that is "
+                                "not in that sentence" % occ)
+        elif kind in ("opinion", "non-factual", "nonfactual"):
+            pass
+        else:
+            problems.append("disposition for %s has no kind of fact, scripture or "
+                            "opinion" % occ)
+    missing = [("s%d" % i) for i in range(1, len(sentences) + 1)
+               if ("s%d" % i) not in seen]
+    if missing:
+        problems.append("no disposition for sentence occurrence(s) %s: unreviewed is "
+                        "not approved" % ", ".join(missing[:8]))
+    row_occs = set()
     for r in rows:
         if not isinstance(r, dict):
             continue
         occ = str(r.get("occurrence") or "").strip()
-        claim = _norm_claim(r.get("claim"))
         if not occ:
             problems.append("row for claim %r does not name the sentence occurrence "
                             "(s<N>) it approves" % str(r.get("claim"))[:60])
             continue
         if occ not in smap:
-            problems.append("row names occurrence %s, which is not in the script" % occ)
+            problems.append("evidence row names occurrence %s, which is not in the script"
+                            % occ)
             continue
-        if occ in used:
+        if occ in row_occs:
             problems.append("occurrence %s is covered more than once" % occ)
             continue
-        used.add(occ)
-        if claim != smap[occ]:
+        row_occs.add(occ)
+        if _norm_claim(r.get("claim")) != smap[occ]:
             problems.append("row for occurrence %s quotes a different sentence than the "
                             "script's" % occ)
-    for a in assertions(body):
-        if a["id"] not in used:
-            problems.append("assertion occurrence %s has no fact-check row: %r"
-                            % (a["id"], a["text"][:80]))
+        if occ not in fact_occs:
+            problems.append("row for %s has no fact disposition" % occ)
+    for occ in sorted(fact_occs - row_occs):
+        problems.append("fact disposition for %s has no evidence row" % occ)
+    for ref in scripture_refs(body):
+        if not any(isinstance(d, dict) and str(d.get("kind") or "").lower() == "scripture"
+                   and _norm_claim(str(d.get("reference") or "")) == _norm_claim(ref)
+                   for d in dispositions or []):
+            problems.append("scripture reference %r has no scripture disposition" % ref)
     return problems
 
 
@@ -821,16 +816,15 @@ def review_problems(rdir):
             problems.append("fact-check record has no reviewer PASS")
         body_now = script_body(rdir)
         rows = fc.get("claims") if isinstance(fc.get("claims"), list) else []
-        if not rows:
-            problems.append("fact-check record has no source-linked claims")
-        elif not all(re.match(r"^https://\S+\.\S+", str(c.get("source_url", "")))
-                     for c in rows):
+        disps = fc.get("dispositions") if isinstance(fc.get("dispositions"), list) else None
+        if disps is None:
+            problems.append("fact-check record has no per-sentence disposition ledger")
+            disps = []
+        if rows and not all(re.match(r"^https://\S+\.\S+", str(c.get("source_url", "")))
+                            for c in rows):
             problems.append("fact-check record has a claim with no opened https source URL")
-        elif body_now and not all(_norm_claim(c.get("claim")) in _norm_claim(body_now)
-                                  for c in rows):
-            problems.append("fact-check record contains a claim that is not in the script")
         if body_now:
-            problems.extend(coverage_problems(body_now, rows))
+            problems.extend(disposition_problems(body_now, rows, disps))
         for c in rows:
             if len(str(c.get("source_quote") or "").strip()) < 20:
                 problems.append("fact-check claim %r has no quoted source snippet"
@@ -838,11 +832,6 @@ def review_problems(rdir):
             if not str(c.get("retrieved_at") or "").strip():
                 problems.append("fact-check claim %r records no retrieval time"
                                 % str(c.get("claim"))[:50])
-        covered = {_norm_claim(c.get("claim")) for c in rows}
-        for ref in scripture_refs(body_now):
-            if not any(_norm_claim(ref) in c for c in covered):
-                problems.append("scripture reference %r is not covered by the fact-check"
-                                % ref)
         if not fc.get("script_hash"):
             problems.append("fact-check record is not bound to a script hash (unbound)")
         elif body_now and fc["script_hash"] != body_hash(body_now):

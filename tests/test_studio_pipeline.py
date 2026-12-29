@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the canonical run layout, resume, tickets, render validation and the
-402 route fallback. No paid provider is called and no browser is touched.
+402 route fallback. No paid provider is called. The Flow DOM regression uses an
+isolated headless browser with text-only HTML and all network requests blocked.
 
 Run: python3 tests/test_studio_pipeline.py
 Exit 0 all pass, 1 failure.
@@ -32,6 +33,22 @@ TICKETS = rl.TICKETS
 
 def _dir(name):
     return tempfile.mkdtemp(prefix="cs-%s-" % name)
+
+
+def _disp(body, facts=(), scripture=None, opinions=()):
+    """A disposition ledger over the body's sentences, one entry per occurrence."""
+    out = []
+    scripture = scripture or {}
+    for i in range(1, len(qa_gate._sentences(body)) + 1):
+        occ = "s%d" % i
+        if i in facts:
+            out.append({"occurrence": occ, "kind": "fact"})
+        elif i in scripture:
+            out.append({"occurrence": occ, "kind": "scripture",
+                        "reference": scripture[i][0], "text": scripture[i][1]})
+        elif i in opinions:
+            out.append({"occurrence": occ, "kind": "opinion"})
+    return out
 
 
 def _ticket_text(name, status="OPEN", *, ticked=True, verdict="PASS (reviewer: test-reviewer)",
@@ -329,7 +346,8 @@ def _approve(rdir, through=8):
                 "source_url": "https://example.test/source",
                 "source_quote": "A quoted line read off the opened source page.",
                 "retrieved_at": "2026-12-29T07:00:00+00:00"}],
-        reviewer="factcheck-fixture")
+        reviewer="factcheck-fixture",
+        dispositions=[{"occurrence": "s1", "kind": "fact"}])
     qa_gate.record_lineage(rdir)
     return rdir
 
@@ -1032,7 +1050,9 @@ def test_critic_records_are_required():
                      "source_url": "https://example.test/pew",
                      "source_quote": "About 11% of 2,075 adults agreed with the statement.",
                      "retrieved_at": "2026-12-29T07:00:00+00:00"}
-    assert qa_gate.record_factcheck(rdir, [numeric_claim], reviewer="factcheck-1")["ok"]
+    assert qa_gate.record_factcheck(
+        rdir, [numeric_claim], reviewer="factcheck-1",
+        dispositions=_disp(SPOKEN, facts=(2,), opinions=(1,)))["ok"]
     fc = json.load(open(os.path.join(rdir, "04_factcheck.json")))
     fc.pop("script_hash")
     json.dump(fc, open(os.path.join(rdir, "04_factcheck.json"), "w"))
@@ -1085,6 +1105,39 @@ def test_critic_records_are_required():
 
 # ------------------------------------------------ task 7: Flow provenance receipts
 
+def _flow_text_proof(rdir, run_id, capture, zip_sha='a'*64):
+    """Synthetic text transaction fixture, not evidence of a live Flow download."""
+    capture_path = os.path.join(rdir, 'fixture-text-dom.json')
+    artifact_path = os.path.join(rdir, 'fixture-selector.json')
+    json.dump(capture, open(capture_path,'w'))
+    script = """
+import fs from 'node:fs';
+import {createSelectorVerification,messagesFromCapture,parseModelEvidence}
+ from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+const [raw,project,artifact]=process.argv.slice(1);
+const meta=createSelectorVerification(raw,project,artifact);
+const messages=messagesFromCapture(JSON.parse(fs.readFileSync(raw)));
+console.log(JSON.stringify({meta,messages,batch:parseModelEvidence(messages,meta).batch}));
+"""
+    p=subprocess.run(['node','--input-type=module','-e',script,capture_path,capture['project_url'],artifact_path],capture_output=True,text=True,check=True)
+    proof=json.loads(p.stdout)
+    lease=dict(owner=run_id,epoch=__import__('datetime').datetime.fromisoformat('2026-12-29T00:00:00+00:00').timestamp())
+    lease_bytes=json.dumps(lease)
+    tx=dict(recorded_by='flow_download_zip.mjs@2',transaction_id='synthetic-fixture-only',
+            run_id=run_id,project_url=capture['project_url'],lease_owner=run_id,lease_epoch=lease['epoch'],
+            lease_snapshot=lease_bytes,lease_sha256=__import__('hashlib').sha256(lease_bytes.encode()).hexdigest(),
+            started_at='2026-12-29T00:15:00Z',download_started_at='2026-12-29T01:01:00Z',downloaded_at='2026-12-29T01:02:00Z',
+            session_id='fixture-session',capture_sha256=proof['meta']['sha256'],
+            selector_artifact_sha256=proof['meta']['artifact']['sha256'],zip_sha256=zip_sha,
+            count=len(proof['batch']['scenes']),batch=proof['batch'])
+    tx_path=os.path.join(rdir,'fixture-transaction.json')
+    json.dump(tx,open(tx_path,'w'))
+    generation=dict(model=proof['batch']['model'],recorded_by='flow_download_zip.mjs@2',
+                    messages=proof['messages'],batch=proof['batch'],transaction=dict(path=tx_path,sha256=ref_check._sha256(tx_path)))
+    meta=dict(selector_verified=True,selectors=capture['selector'],verification=proof['meta'])
+    return meta,generation
+
+
 def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
                     reference=True, receipt=True, source="flow-project-zip"):
     """A run laid out exactly as flow_download_zip.mjs leaves it: real files on disk,
@@ -1099,15 +1152,27 @@ def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
     _img(os.path.join(rdir, "scenes", "scene-01.jpg"), size="1080x1920")
     ref_path = ref_file
     ref_sha = ref_check._sha256(ref_path)
+    scene_sha = ref_check._sha256(os.path.join(rdir, "scenes", "scene-01.jpg"))
+    # Synthetic text proof for this media fixture; never historical Flow evidence.
+    capture = json.load(open('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'))
+    capture.update(project_url='https://flow.google.com/project/proj-1', captured_at='2026-12-29T01:00:00Z')
+    capture['paragraphs'] = capture['paragraphs'][:1]
+    paragraph = capture['paragraphs'][0]
+    paragraph['text'] = 'Generated scenes 1-1 with Nano Banana %s.' % model.removeprefix('nano-banana-')
+    paragraph['node'].update(message_id='fixture-only', session_id='fixture-session', completed_at='2026-12-29T00:30:00Z')
+    proof,generation = _flow_text_proof(rdir,rid,capture,zip_sha='b'*64)
     json.dump({"run_id": rid, "project_url": "https://flow.google.com/project/proj-1",
                "source": source, "count": 1, "zip_bytes": 1234,
                "zip_sha256": "b" * 64,
-               "generation": {"model": model, "recorded_by": "flow_download_zip.mjs"},
+               "generation": generation, "model_evidence": proof,
                "reference_upload": {"ok": bool(reference), "path": ref_path,
                                     "sha256": ref_sha},
                "scenes": [{"scene": 1, "file": "scenes/scene-01.jpg",
                            "flow_filename": "1.jpg", "prompt": "p",
-                           "flow_src": "https://flow.example/img/abc=s0"}]},
+                           "flow_src": "https://flow.example/img/abc=s0",
+                           "sha256": scene_sha, "width": 1080, "height": 1920,
+                           "fetched": {"ok": True, "http": 200, "matches_landed": True,
+                                       "sha256": scene_sha}}]},
               open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
     json.dump({"run_id": rid, "project_url": "https://flow.google.com/project/proj-1",
                "zip_bytes": 1234, "scene_count": 1},
@@ -1154,6 +1219,9 @@ def test_flow_receipt_gate():
     # ... and bound to the bytes: changing a landed file invalidates it.
     _img(os.path.join(rdir, "scenes", "scene-01.jpg"), colour="blue", size="1080x1920")
     assert any("landed bytes" in p for p in ref_check.run_provenance_problems(rdir))
+    # The fetched identity is bound to the original bytes, so a mutated file can no
+    # longer be re-blessed: restore the exact fetched bytes, then re-aggregate.
+    _img(os.path.join(rdir, "scenes", "scene-01.jpg"), size="1080x1920")
     res = ref_check.aggregate_receipt(rdir, "nano-banana-2.1")
     assert res["ok"], res
 
@@ -1811,13 +1879,14 @@ def test_factcheck_covers_each_assertion():
     open(os.path.join(rdir, "04_script.md"), "w").write(
         "# 04_script.md\n\n## Spoken script\n\n" + body + "\n")
     res = qa_gate.record_factcheck(
-        rdir, [{"claim": "The study surveyed 11 adults.",
+        rdir, [{"claim": "The study surveyed 11 adults.", "occurrence": "s2",
                 "source_url": "https://example.test/one",
                 "source_quote": "A quoted line read off the opened source page.",
                 "retrieved_at": "2026-12-29T07:00:00+00:00"}],
-        reviewer="factcheck-1")
+        reviewer="factcheck-1",
+        dispositions=[{"occurrence": "s2", "kind": "fact"}])
     assert not res["ok"], res
-    assert "occurrence" in res["error"], res
+    assert "disposition" in res["error"], res
     # A row per assertion is accepted.
     rows = [
         {"claim": "The study surveyed 11 adults.", "occurrence": "s2",
@@ -1833,7 +1902,9 @@ def test_factcheck_covers_each_assertion():
          "source_url": "https://example.test/three",
          "source_quote": "A quoted line read off the third opened source.",
          "retrieved_at": "2026-12-29T07:00:00+00:00"}]
-    assert qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1")["ok"]
+    assert qa_gate.record_factcheck(
+        rdir, rows, reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(2, 3, 4), opinions=(1,)))["ok"]
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -1851,8 +1922,9 @@ def test_factcheck_binds_each_assertion_occurrence():
     res = qa_gate.record_factcheck(
         rdir, [{"claim": "The study surveyed 11 adults.", "occurrence": "s1",
                 "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
-    assert not res["ok"] and "no fact-check row" in res["error"], res
+        reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(1, 2, 3)))
+    assert not res["ok"] and "no evidence row" in res["error"], res
 
     # A row whose claim is only the shared number covers nothing.
     rdir2 = make_run(base, "run-fb2")
@@ -1872,7 +1944,8 @@ def test_factcheck_binds_each_assertion_occurrence():
                 ["The study surveyed 11 adults.",
                  "Rome fell before the empire split.",
                  "Jesus rose from the dead."], 1)]
-    res = qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1")
+    res = qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1",
+                                   dispositions=_disp(body, facts=(1, 2, 3)))
     assert res["ok"], res
     shutil.rmtree(base, ignore_errors=True)
 
@@ -1892,14 +1965,16 @@ def test_factcheck_binds_occurrences_explicitly():
     res = qa_gate.record_factcheck(
         rdir, [{"claim": "The study surveyed 11 adults.", "occurrence": "s1",
                 "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
-    assert not res["ok"] and "no fact-check row" in res["error"], res
+        reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(1, 2, 3)))
+    assert not res["ok"] and "no evidence row" in res["error"], res
 
     # A row that names no occurrence is not a bound record.
     res = qa_gate.record_factcheck(
         rdir, [{"claim": "The study surveyed 11 adults.",
                 "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
+        reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(1, 2, 3)))
     assert not res["ok"] and "occurrence" in res["error"], res
 
     # One row per occurrence, each quoting its exact sentence.
@@ -1908,7 +1983,8 @@ def test_factcheck_binds_occurrences_explicitly():
             for i, s in enumerate(["The study surveyed 11 adults.",
                                    "Rome falls before the empire splits.",
                                    "Jesus rises from the dead."], 1)]
-    res = qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1")
+    res = qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1",
+                                   dispositions=_disp(body, facts=(1, 2, 3)))
     assert res["ok"], res
 
     # Identical repeated sentences: one row cannot cover both occurrences.
@@ -1919,11 +1995,15 @@ def test_factcheck_binds_occurrences_explicitly():
     res = qa_gate.record_factcheck(
         rdir2, [{"claim": "The study surveyed 11 adults.", "occurrence": "s1",
                  "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
-    assert not res["ok"] and "s2" in res["error"], res
+        reviewer="factcheck-1",
+        dispositions=[{"occurrence": "s1", "kind": "fact"}])
+    assert not res["ok"] and "s2" in res["error"] and "disposition" in res["error"], res
     rows2 = [{"claim": "The study surveyed 11 adults.", "occurrence": "s%d" % i,
               "source_url": "https://example.test/%d" % i, **quote} for i in (1, 2)]
-    assert qa_gate.record_factcheck(rdir2, rows2, reviewer="factcheck-1")["ok"]
+    assert qa_gate.record_factcheck(
+        rdir2, rows2, reviewer="factcheck-1",
+        dispositions=_disp("The study surveyed 11 adults. The study surveyed 11 adults.",
+                           facts=(1, 2)))["ok"]
 
     # Unrelated coverage: a row bound to s2 must quote s2's exact sentence.
     rdir3 = make_run(base, "run-fo3")
@@ -1933,8 +2013,109 @@ def test_factcheck_binds_occurrences_explicitly():
     res = qa_gate.record_factcheck(
         rdir3, [{"claim": "The study surveyed 11 adults.", "occurrence": "s2",
                  "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
+        reviewer="factcheck-1",
+        dispositions=_disp("The study surveyed 11 adults. The study surveyed 12 adults.",
+                           facts=(1, 2)))
     assert not res["ok"] and "different sentence" in res["error"], res
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def test_factcheck_requires_a_disposition_ledger():
+    """Every sentence occurrence needs an explicit disposition bound to the current
+    script: a fact needs a source row, scripture an exact reference, an opinion an
+    explicit label. A factual sentence outside any heuristic is unreviewed, never
+    approved (Sol pass 6, finding 1)."""
+    base = _dir("factcheck-ledger")
+    quote = {"source_quote": "A quoted line read off the opened source page.",
+             "retrieved_at": "2026-12-29T07:00:00+00:00"}
+    row1 = {"claim": "The study surveyed 11 adults.", "occurrence": "s1",
+            "source_url": "https://example.test/one", **quote}
+    for second in ("Water is wet.", "The earth revolves around the sun.",
+                   "The empire split before the city fell."):
+        rdir = make_run(base, "run-fl-%d" % abs(hash(second)))
+        open(os.path.join(rdir, "04_script.md"), "w").write(
+            "# 04_script.md\n\n## Spoken script\n\n"
+            + "The study surveyed 11 adults. " + second + "\n")
+        res = qa_gate.record_factcheck(
+            rdir, [row1], reviewer="factcheck-1",
+            dispositions=[{"occurrence": "s1", "kind": "fact"}])
+        assert not res["ok"] and "s2" in res["error"] and "disposition" in res["error"], res
+
+    # A complete ledger passes: the fact has its row, the opinion is labelled.
+    body = "The study surveyed 11 adults. Water is wet."
+    rdir = make_run(base, "run-fl-ok")
+    open(os.path.join(rdir, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body + "\n")
+    res = qa_gate.record_factcheck(
+        rdir, [row1], reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(1,), opinions=(2,)))
+    assert res["ok"], res
+
+    # Duplicate and unknown occurrence ids are refused; separate ids pass.
+    body2 = "The study surveyed 11 adults. The study surveyed 11 adults."
+    rdir2 = make_run(base, "run-fl2")
+    open(os.path.join(rdir2, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body2 + "\n")
+    rows2 = [{"claim": "The study surveyed 11 adults.", "occurrence": "s%d" % i,
+              "source_url": "https://example.test/%d" % i, **quote} for i in (1, 2)]
+    res = qa_gate.record_factcheck(
+        rdir2, rows2, reviewer="factcheck-1",
+        dispositions=[{"occurrence": "s1", "kind": "fact"},
+                      {"occurrence": "s1", "kind": "fact"}])
+    assert not res["ok"] and "more than once" in res["error"], res
+    res = qa_gate.record_factcheck(
+        rdir2, rows2, reviewer="factcheck-1",
+        dispositions=[{"occurrence": "s1", "kind": "fact"},
+                      {"occurrence": "s9", "kind": "fact"}])
+    assert not res["ok"] and "s9" in res["error"], res
+    assert qa_gate.record_factcheck(
+        rdir2, rows2, reviewer="factcheck-1", dispositions=_disp(body2, facts=(1, 2)))["ok"]
+
+    # Scripture: an exact reference bound to its sentence, no fact row needed.
+    body3 = "Paul says in Romans 8:28 that all things work together for good."
+    rdir3 = make_run(base, "run-fl3")
+    open(os.path.join(rdir3, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body3 + "\n")
+    res = qa_gate.record_factcheck(
+        rdir3, [], reviewer="factcheck-1",
+        dispositions=_disp(body3, scripture={1: ("Romans 8:28",
+                                                 "all things work together for good")}))
+    assert res["ok"], res
+    res = qa_gate.record_factcheck(
+        rdir3, [], reviewer="factcheck-1",
+        dispositions=_disp(body3, scripture={1: ("John 3:16", "for God so loved")}))
+    assert not res["ok"] and "not in that sentence" in res["error"], res
+
+    # An evidence row for an occurrence that is not in the script is rejected,
+    # once and twice (Sol pass 7, finding 1).
+    body4 = "The study surveyed 11 adults. Water is wet."
+    rdir4 = make_run(base, "run-fl4")
+    open(os.path.join(rdir4, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body4 + "\n")
+    valid_rows = [
+        {"claim": "The study surveyed 11 adults.", "occurrence": "s1",
+         "source_url": "https://example.test/one", **quote},
+        {"claim": "Water is wet.", "occurrence": "s2",
+         "source_url": "https://example.test/two", **quote}]
+    unknown = {"claim": "Water is wet.", "occurrence": "s999",
+               "source_url": "https://example.test/three", **quote}
+    res = qa_gate.record_factcheck(
+        rdir4, valid_rows + [unknown], reviewer="factcheck-1",
+        dispositions=_disp(body4, facts=(1, 2)))
+    assert not res["ok"] and "s999" in res["error"], res
+    res = qa_gate.record_factcheck(
+        rdir4, valid_rows + [unknown, dict(unknown)], reviewer="factcheck-1",
+        dispositions=_disp(body4, facts=(1, 2)))
+    assert not res["ok"] and "s999" in res["error"], res
+    res = qa_gate.record_factcheck(rdir4, valid_rows, reviewer="factcheck-1",
+                                   dispositions=_disp(body4, facts=(1, 2)))
+    assert res["ok"], res
+    # The consumer rejects the same unbound row in a stored record.
+    fc = json.load(open(os.path.join(rdir4, "04_factcheck.json")))
+    fc["claims"].append(dict(unknown))
+    json.dump(fc, open(os.path.join(rdir4, "04_factcheck.json"), "w"))
+    problems = qa_gate.review_problems(rdir4)
+    assert any("s999" in p for p in problems), problems
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -1949,27 +2130,70 @@ def test_fetched_identity_and_observed_model():
                        timeout=120)
     assert p.returncode == 0, p.stdout[-600:] + p.stderr[-300:]
     for marker in ("fetched bytes that differ from the landed file fail closed",
-                   "a prompt that names a model is not model evidence",
-                   "model read from the observed model field"):
+                   "missing fetched hash fails closed",
+                   "a fetched hash that contradicts the landed hash fails closed",
+                   "denials and quoted prompt prose are not completion evidence",
+                   "negations in any style, and quoted or backticked statements, are not evidence",
+                   "a positive completion grammar from an assistant message passes",
+                   "a prompt-only mention is not model evidence",
+                   "ambiguous observed generation models fail closed",
+                   "observed completion message names the model and scene batch",
+                   "default confirmation and generated-batch evidence are distinct"):
         assert marker in p.stdout, p.stdout[-800:]
 
-    # The consumer keeps the fetched identity and refuses a mismatched one.
     base = _dir("flow-fetched")
     rdir = _provenance_run(base, "run-z2")
     ref_check.record_meaning_check(rdir, "PASS", reviewer="eye-1")
     assert ref_check.run_provenance_problems(rdir) == [], ref_check.run_provenance_problems(rdir)
-    rec = json.load(open(os.path.join(rdir, "flow-receipt.json")))
-    rec["scenes"][0]["fetched"] = {"ok": True, "http": 200, "matches_landed": False}
-    json.dump(rec, open(os.path.join(rdir, "flow-receipt.json"), "w"))
-    assert any("fetched" in p.lower() for p in ref_check.run_provenance_problems(rdir))
+    landed = ref_check._sha256(os.path.join(rdir, "scenes", "scene-01.jpg"))
 
-    # Aggregation refuses the mismatched record at the source too.
+    # Missing fetched record, missing flag, and a true flag with a contradictory
+    # hash all fail downstream; only the true matching identity passes.
+    for why, fetched in (
+            ("missing", None),
+            ("no flag", {"ok": True}),
+            ("false flag", {"ok": True, "http": 200, "matches_landed": False,
+                            "sha256": landed}),
+            ("conflicting hash", {"ok": True, "http": 200, "matches_landed": True,
+                                  "sha256": "c" * 64})):
+        rec = json.load(open(os.path.join(rdir, "flow-receipt.json")))
+        if fetched is None:
+            rec["scenes"][0].pop("fetched", None)
+        else:
+            rec["scenes"][0]["fetched"] = fetched
+        json.dump(rec, open(os.path.join(rdir, "flow-receipt.json"), "w"))
+        problems = ref_check.run_provenance_problems(rdir)
+        assert any("fetched" in p.lower() for p in problems), (why, problems)
+    rec = json.load(open(os.path.join(rdir, "flow-receipt.json")))
+    rec["scenes"][0]["fetched"] = {"ok": True, "http": 200, "matches_landed": True,
+                                   "sha256": landed}
+    json.dump(rec, open(os.path.join(rdir, "flow-receipt.json"), "w"))
+    assert ref_check.run_provenance_problems(rdir) == [], ref_check.run_provenance_problems(rdir)
+
+    # Aggregation refuses the same cases at the source: no record, no flag, and a
+    # hash that contradicts the landed bytes.
+    for why, fetched in (
+            ("missing", None),
+            ("no flag", {"ok": True}),
+            ("false flag", {"ok": True, "http": 200, "matches_landed": False,
+                            "sha256": landed}),
+            ("conflicting hash", {"ok": True, "http": 200, "matches_landed": True,
+                                  "sha256": "c" * 64})):
+        doc = json.load(open(os.path.join(rdir, "scenes", "scenes.json")))
+        if fetched is None:
+            doc["scenes"][0].pop("fetched", None)
+        else:
+            doc["scenes"][0]["fetched"] = fetched
+        json.dump(doc, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
+        if os.path.exists(os.path.join(rdir, "flow-receipt.json")):
+            os.remove(os.path.join(rdir, "flow-receipt.json"))
+        res = ref_check.aggregate_receipt(rdir, "nano-banana-2.1")
+        assert not res["ok"] and "fetched" in res["error"].lower(), (why, res)
     doc = json.load(open(os.path.join(rdir, "scenes", "scenes.json")))
-    doc["scenes"][0]["fetched"] = {"ok": True, "http": 200, "matches_landed": False}
+    doc["scenes"][0]["fetched"] = {"ok": True, "http": 200, "matches_landed": True,
+                                   "sha256": landed}
     json.dump(doc, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
-    os.remove(os.path.join(rdir, "flow-receipt.json"))
-    res = ref_check.aggregate_receipt(rdir, "nano-banana-2.1")
-    assert not res["ok"] and "fetched" in res["error"].lower(), res
+    assert ref_check.aggregate_receipt(rdir, "nano-banana-2.1")["ok"]
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -2136,6 +2360,252 @@ def test_sfx_requires_licence_and_cues():
     shutil.rmtree(base, ignore_errors=True)
 
 
+def test_flow_batch_and_evidence_consumers_text_only():
+    """Receipt producer and consumer independently enforce exact, current proof."""
+    from unittest.mock import patch
+    import copy
+    import hashlib
+    rdir = _dir('flow-bound-text')
+    run_id = os.path.basename(rdir)
+    os.makedirs(os.path.join(rdir, 'scenes'))
+    raw = json.load(open('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'))
+    raw['captured_at'] = '2026-12-29T01:00:00Z'
+    raw['paragraphs'] = [raw['paragraphs'][0]]
+    p = raw['paragraphs'][0]
+    p['text'] = 'Generated scenes 1-2 with Nano Banana 2.1.'
+    p['node'].update(message_id='fixture-message', session_id='fixture-session',
+                     completed_at='2026-12-29T00:30:00Z')
+    evidence_path = os.path.join(rdir, 'capture.json')
+    with open(evidence_path, 'w') as f:
+        json.dump(raw, f)
+    verification = dict(path=evidence_path, sha256=ref_check._sha256(evidence_path),
+                        project_url=raw['project_url'], captured_at=raw['captured_at'])
+    message = dict(role='assistant', text=p['text'], project_url=raw['project_url'],
+                   message_id='fixture-message', session_id='fixture-session',
+                   completed_at='2026-12-29T00:30:00Z')
+    binding = dict(run_id=run_id, project_url=raw['project_url'],
+                   session_id='fixture-session', started_at='2026-12-29T00:00:00Z')
+    rows = []
+    for scene in [1, 2]:
+        rel = 'scenes/scene-%02d.bin' % scene
+        with open(os.path.join(rdir, rel), 'wb') as f:
+            f.write(b'opaque text fixture, not media')
+        sha = ref_check._sha256(os.path.join(rdir, rel))
+        rows.append(dict(scene=scene, file=rel, sha256=sha, width=1000, height=1000,
+                         flow_filename='opaque.bin', flow_src='https://example.test/opaque=s0',
+                         fetched=dict(ok=True, matches_landed=True, sha256=sha)))
+    good = dict(run_id=run_id, source='flow-project-zip', count=2,
+                project_url=raw['project_url'], zip_sha256='a'*64, scenes=rows,
+                model_evidence=dict(selector_verified=True, selectors=raw['selector'], verification=verification),
+                generation=dict(model='nano-banana-2.1', recorded_by='fixture', binding=binding,
+                                messages=[message], batch=dict(model='nano-banana-2.1', scenes=[1,2], text=p['text'])))
+    meta,generation = _flow_text_proof(rdir,run_id,raw)
+    legacy=copy.deepcopy(good); legacy['model_evidence']=meta
+    assert any('transaction' in p for p in ref_check._generation_problems(legacy,rdir,run_id)), 'hand-authored generation window must not authorize proof'
+    good.update(model_evidence=meta,generation=generation)
+    evidence_path=meta['verification']['path']
+    def save(doc):
+        with open(os.path.join(rdir, ref_check.SCENES), 'w') as f:
+            json.dump(doc, f)
+    with patch.object(ref_check, '_probe_size', return_value=(1000,1000)):
+        save(good)
+        assert ref_check.aggregate_receipt(rdir)['ok']
+        receipt = json.load(open(os.path.join(rdir, ref_check.RECEIPT)))
+        assert receipt.get('model_evidence') == good['model_evidence']
+        assert receipt.get('count') == 2
+        assert not [x for x in ref_check.run_provenance_problems(rdir) if 'meaning check' not in x]
+        mutations = []
+        for ids in ([1], [1,1], [1,3], [1,2,3]):
+            d=copy.deepcopy(good); d['generation']['batch']['scenes']=ids; mutations.append(d)
+            d=copy.deepcopy(good); d['scenes']=[dict(rows[0], scene=n, file=rows[0]['file']) for n in ids]; mutations.append(d)
+        for key in ('batch', 'transaction', 'messages'):
+            d=copy.deepcopy(good); del d['generation'][key]; mutations.append(d)
+        d=copy.deepcopy(good); d['generation']['batch']['model']='nano-banana-3'; mutations.append(d)
+        d=copy.deepcopy(good); del d['model_evidence']; mutations.append(d)
+        d=copy.deepcopy(good); d['model_evidence']['verification']['sha256']='f'*64; mutations.append(d)
+        d=copy.deepcopy(good); d['model_evidence']['verification']['project_url']='https://flow.google.com/project/other'; mutations.append(d)
+        d=copy.deepcopy(good); d['model_evidence']['verification']['artifact']['sha256']='f'*64; mutations.append(d)
+        for key,value in [('lease_owner','other'),('lease_epoch',1),('session_id','other'),
+                          ('capture_sha256','f'*64),('zip_sha256','c'*64),
+                          ('download_started_at','2026-12-29T00:45:00Z'),('project_url','other')]:
+            d=copy.deepcopy(good)
+            tx=json.load(open(d['generation']['transaction']['path']));tx[key]=value
+            tx_path=os.path.join(rdir,'bad-transaction-%s.json'%key)
+            json.dump(tx,open(tx_path,'w'))
+            d['generation']['transaction']=dict(path=tx_path,sha256=ref_check._sha256(tx_path))
+            mutations.append(d)
+        for d in mutations:
+            save(d)
+            assert not ref_check.aggregate_receipt(rdir)['ok'], d
+            # A separately written receipt must fail too, even with a current doc digest.
+            bad=copy.deepcopy(receipt)
+            for key in ('generation','model_evidence','scenes','count'):
+                bad[key]=d.get(key)
+            bad['download']['scenes_json_sha256']=ref_check.scenes_digest(rdir)
+            with open(os.path.join(rdir, ref_check.RECEIPT),'w') as f:
+                json.dump(bad,f)
+            assert [x for x in ref_check.run_provenance_problems(rdir) if 'meaning check' not in x], d
+        save(good)
+        with open(os.path.join(rdir,'shots.json'),'w') as f:
+            json.dump([{'shot':1},{'shot':2},{'shot':3}],f)
+        assert not ref_check.aggregate_receipt(rdir)['ok'], 'requested count mismatch'
+        os.remove(evidence_path)
+        assert not ref_check.aggregate_receipt(rdir)['ok'], 'missing raw capture'
+
+
+def test_flow_sender_and_selector_evidence_text_only():
+    """Raw role and sender inference remain distinct; artifacts are reproducible."""
+    script = r'''
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';import assert from 'node:assert/strict';
+import {createSelectorVerification,verifyCompletionCapture,messagesFromCapture,parseModelEvidence,buildScenesDoc}
+ from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+const raw=JSON.parse(fs.readFileSync('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'));
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'flow-sender-text-'));let index=0;
+const digest=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+function fixture(role=null, row='agent-row message-row') {
+ const capture=structuredClone(raw);capture.paragraphs=capture.paragraphs.slice(0,1);
+ const p=capture.paragraphs[0];p.text='Generated scenes 1-1 with Nano Banana 2.1.';p.node.role=role;
+ p.ancestors.at(-1).class=row;
+ const file=path.join(dir,String(index++)+'.json');fs.writeFileSync(file,JSON.stringify(capture));
+ let meta=null;try{meta=createSelectorVerification(file,capture.project_url,file+'.artifact.json');}catch{}
+ return {capture,file,meta,messages:messagesFromCapture(capture)};
+}
+try {
+ for(const [role,source] of [[null,'class:agent-row'],['assistant','role:assistant']]) {
+  const f=fixture(role);assert(f.meta);assert.equal(f.messages[0].role,role);
+  assert.equal(f.messages[0].sender_evidence,source);assert(parseModelEvidence(f.messages,f.meta).batch);
+  assert.equal(parseModelEvidence(f.messages).batch,null);
+  const copy=f.file+'.second-artifact.json';createSelectorVerification(f.file,f.capture.project_url,copy);
+  assert.equal(fs.readFileSync(copy,'utf8'),fs.readFileSync(f.meta.artifact.path,'utf8'));
+ }
+ for(const [role,row] of [['user','user-row message-row'],[null,'unknown message-row'],['user','agent-row message-row']]) {
+  const f=fixture(role,row);assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ }
+ let f=fixture();f.messages[0].sender_evidence='role:assistant';assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ f=fixture();assert.equal(verifyCompletionCapture(f.meta,f.capture.project_url+'other'),null);
+ f=fixture();f.capture.selector='.unknown';fs.writeFileSync(f.file,JSON.stringify(f.capture));assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ f=fixture();const a=JSON.parse(fs.readFileSync(f.meta.artifact.path));a.selector='.unknown';fs.writeFileSync(f.meta.artifact.path,JSON.stringify(a));f.meta.artifact.sha256=digest(f.meta.artifact.path);assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ f=fixture();fs.unlinkSync(f.file);assert.equal(parseModelEvidence(f.messages,f.meta).batch,null);
+ f=fixture();const p=f.capture.paragraphs[0];p.node.message_id='fixture';p.node.session_id='fixture';p.node.completed_at='2026-12-29T00:30:00Z';fs.writeFileSync(f.file,JSON.stringify(f.capture));f.meta=createSelectorVerification(f.file,f.capture.project_url,f.file+'.artifact.json');f.messages=messagesFromCapture(f.capture);
+ const row={scene:1,sha256:'b'.repeat(64),width:1,height:1,flow_src:'https://example.test/opaque=s0',fetched:{ok:true,matches_landed:true,sha256:'b'.repeat(64)}};
+ const result={projectUrl:f.capture.project_url,count:1,zipSha:'a'.repeat(64),rows:[row],transcript:f.messages,collectorMeta:f.meta,generationBinding:{run_id:'test',project_url:f.capture.project_url,session_id:'fixture',started_at:'2020-01-01T00:00:00Z'}};
+ assert.match(buildScenesDoc({runId:'test',result}).error,/transaction receipt/);
+ console.log('PASS observed/inferred roles, raw sender path, reproducible artifacts, tampering and backdated-file rejection');
+} finally {fs.rmSync(dir,{recursive:true,force:true});}
+'''
+    p=subprocess.run(['node','--input-type=module','-e',script],capture_output=True,text=True,timeout=30)
+    assert p.returncode==0,p.stdout+p.stderr
+
+
+def test_flow_completion_dom_contract_text_only():
+    """Real DOM collector against sanitized live text, without media or networking."""
+    script = r'''
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { chromium } from '/data/home/drex-browser/node_modules/playwright-core/index.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { captureCompletionDOM, messagesFromCapture, verifyCompletionCapture, createSelectorVerification,
+  COMPLETION_SELECTOR, parseModelEvidence, buildScenesDoc }
+  from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+const temp = fs.mkdtempSync(path.join(os.tmpdir(),'flow-dom-text-'));
+let index=0;
+const fixture = JSON.parse(fs.readFileSync('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'));
+const escape = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const wrap = (body, role = 'agent') => `<div class="message-row ${role}-row"><flow-chat-bubble><div class="agent-bubble"><div class="agent-message-content"><flow-a2ui-message-renderer><a2ui-surface><a2ui-column><section class="align-stretch distribute-start"><flow-a2ui-text><flow-markdown-content><div class="markdown-container">${body}</div></flow-markdown-content></flow-a2ui-text></section></a2ui-column></a2ui-surface></flow-a2ui-message-renderer></div></div></flow-chat-bubble></div>`;
+const browser = await chromium.launch({executablePath: '/usr/bin/chromium', headless: true, args: ['--no-sandbox']});
+try {
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(fixture.paragraphs.map(p => wrap(`<p>${escape(p.text)}</p><ol><li>omitted</li></ol><p>Follow-up omitted</p>`)).join(''));
+  const raw = await page.evaluate(captureCompletionDOM, COMPLETION_SELECTOR);
+  assert.deepEqual(raw.paragraphs.map(p=>p.text), fixture.paragraphs.map(p=>p.text));
+  assert.equal(raw.paragraphs.length,5);
+  assert.equal(raw.paragraphs[0].node.role,null);
+  const fixtureMeta=createSelectorVerification('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json',fixture.project_url,path.join(temp,'observed-verification.json'));
+  const messages=messagesFromCapture(fixture);
+  assert.equal(messages[0].role,null);
+  assert.equal(messages[0].sender_evidence,'class:agent-row');
+  const parsed = parseModelEvidence(messages,fixtureMeta);
+  assert.equal(parsed.batch.model, 'nano-banana-2.1');
+  assert.deepEqual(parsed.batch.scenes, Array.from({length:24}, (_,i)=>i+1));
+  const row = {scene:1, sha256:'b'.repeat(64), width:1, height:1, flow_src:'https://example.test/opaque=s0', fetched:{ok:true, matches_landed:true, sha256:'b'.repeat(64)}};
+  const fixturePath='/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json';
+  const digest = p => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+  assert(verifyCompletionCapture(fixtureMeta,fixture.project_url));
+  assert.equal(parseModelEvidence(messages).batch,null,'missing captured verification');
+  async function captureRecord() {
+    const capture=await page.evaluate(captureCompletionDOM, COMPLETION_SELECTOR);
+    capture.project_url=fixture.project_url; // Offline fixture, not a live Flow project.
+    capture.captured_at='2026-12-29T01:00:00Z'; // Synthetic fixture clock, not a live capture claim.
+    const p=path.join(temp,String(index++)+'.json');fs.writeFileSync(p,JSON.stringify(capture));
+    let meta=null;try {meta=createSelectorVerification(p,fixture.project_url,p+'.verification.json');} catch {}
+    return {capture,meta,messages:messagesFromCapture(capture)};
+  }
+  async function assemble(count=24, mutate=()=>{}) {
+    const {capture,meta,messages}=await captureRecord();
+    const batch=parseModelEvidence(messages,meta).batch;
+    const lease={owner:'text-only',epoch:Date.parse('2026-12-29T00:00:00Z')/1000};
+    const snapshot=JSON.stringify(lease);
+    const transaction={recorded_by:'flow_download_zip.mjs@2',transaction_id:'synthetic-fixture-only',
+      run_id:'text-only',project_url:fixture.project_url,lease_owner:lease.owner,lease_epoch:lease.epoch,
+      lease_snapshot:snapshot,lease_sha256:crypto.createHash('sha256').update(snapshot).digest('hex'),
+      started_at:new Date(Date.parse(capture.captured_at)-10).toISOString(),
+      download_started_at:new Date(Date.parse(capture.captured_at)+10).toISOString(),
+      downloaded_at:new Date(Date.parse(capture.captured_at)+20).toISOString(),
+      capture_sha256:meta?.sha256,selector_artifact_sha256:meta?.artifact?.sha256,
+      zip_sha256:'a'.repeat(64),count,batch,session_id:'fixture-session'};
+    const result={projectUrl:fixture.project_url,count,zipSha:'a'.repeat(64),
+      rows:Array.from({length:count},(_,i)=>({...row,scene:i+1})),
+      transcript:messages,collectorMeta:meta,fixtureTransaction:transaction};
+    mutate(result);
+    const p=path.join(temp,String(index++)+'.transaction.json');fs.writeFileSync(p,JSON.stringify(transaction));
+    result.transactionRef={path:p,sha256:digest(p)};
+    return buildScenesDoc({runId:'text-only',result});
+  }
+  assert.equal((await assemble()).ok,false,'historical fixture has no native generation identity');
+  const native = (text,id='fixture-message',time='2026-12-29T00:30:00Z') =>
+    wrap(`<p>${text}</p>`).replace('class="message-row agent-row"',
+      `class="message-row agent-row" data-message-id="${id}" data-session-id="fixture-session" data-completed-at="${time}"`);
+  await page.setContent(native('Generated scenes 1-24 with Nano Banana 2.1.'));
+  assert.equal((await assemble()).ok,true,'exact fresh native-bound positive');
+  assert.equal((await assemble(12)).ok,false,'batch cannot authorize subset');
+  assert.equal((await assemble(24,r=>r.fixtureTransaction.project_url+='-other')).ok,false);
+  assert.equal((await assemble(24,r=>r.fixtureTransaction.lease_epoch=Date.parse('2026-12-29T00:45:00Z')/1000)).ok,false);
+  assert.equal((await assemble(24,r=>r.collectorMeta.sha256='f'.repeat(64))).ok,false);
+  await page.setContent(native('Generated scenes 1-24 with Nano Banana 2.1.','old')
+    +native('Generated scenes 1-12 with Nano Banana 2.1.','new'));
+  assert.equal((await assemble(24)).ok,false,'stale 24 cannot win over current 12');
+  assert.equal((await assemble(12)).ok,true,'newer exact 12 wins');
+  const positive = 'Generated scenes 1-24 with Nano Banana 3.';
+  for (const body of [
+    wrap(`<p>${positive}</p>`, 'user'),
+    wrap(`<p><code>${positive}</code></p>`),
+    wrap(`<blockquote><p>${positive}</p></blockquote>`),
+    wrap(`<p>No images were made. ${positive}</p>`),
+    wrap(`<p>The prompt says &#96;${positive}&#96;</p>`),
+    wrap(`<p>Scenes 1-24 weren’t generated with Nano Banana 3.</p>`),
+    wrap(`<p>The prompt says &quot;'${positive}'&quot;</p>`),
+    `<div class="completion-message">${positive}</div>`,
+  ]) {
+    await page.setContent(body);
+    const record=await captureRecord();
+    assert.equal(parseModelEvidence(record.messages,record.meta).batch, null, body);
+    assert.equal((await assemble()).ok, false, body);
+  }
+  for (const role of ['user', 'assistant-quoted', 'model', 'agent'])
+    assert.equal(parseModelEvidence([{role, text:positive}]).batch, null);
+  for (const text of ['Generated scenes 24-1 with Nano Banana 3.', 'Generated scenes 0-24 with Nano Banana 3.'])
+    assert.equal(parseModelEvidence([{role:'assistant', text}]).batch, null);
+  console.log('PASS live text DOM fixture, exact batches, origin and quoted/negative parser+builder regressions');
+} finally { await browser.close(); fs.rmSync(temp,{recursive:true,force:true}); }
+'''
+    p = subprocess.run(["node", "--input-type=module", "-e", script],
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
 def test_flow_downloader_versioned_and_fail_closed():
     """The versioned downloader and the installed helper are the same bytes, and its
     selftest covers the provenance fields the receipt gate requires (Sol pass 4 B)."""
@@ -2242,8 +2712,22 @@ def test_public_ticket_checker_is_a_gate():
     assert run2("check", "--run-id", run_id2).returncode == 0, \
         run2("check", "--run-id", run_id2).stdout[-400:]
     os.remove(os.path.join(base2, "runs", run_id2, "brief.json"))
-    p = run2("check", "--run-id", run_id2)
+
+    # Dangling run-relative evidence stays false even when a same-named file exists
+    # in the caller's cwd (Sol pass 6, finding 4).
+    decoy = _dir("decoy-cwd")
+    open(os.path.join(decoy, "brief.json"), "w").write("{}\n")
+    p = subprocess.run([sys.executable, script, "check", "--run-id", run_id2],
+                       capture_output=True, text=True, env=env2, cwd=decoy, timeout=120)
     assert p.returncode == 1 and "evidence" in p.stdout.lower(), (p.returncode, p.stdout)
+
+    # ...and the run-root file passes from / and from the repo root alike.
+    open(os.path.join(base2, "runs", run_id2, "brief.json"), "w").write("{}\n")
+    for cwd in ("/", ROOT):
+        p = subprocess.run([sys.executable, script, "check", "--run-id", run_id2],
+                           capture_output=True, text=True, env=env2, cwd=cwd, timeout=120)
+        assert p.returncode == 0, (cwd, p.stdout[-300:])
+    shutil.rmtree(decoy, ignore_errors=True)
     shutil.rmtree(base2, ignore_errors=True)
     shutil.rmtree(base, ignore_errors=True)
 

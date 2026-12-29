@@ -912,12 +912,20 @@ def cmd_critic(args):
 
 
 def cmd_factcheck(args):
-    """A source-linked fact-check record for ticket 04, biblical claims included."""
+    """A source-linked fact-check record for ticket 04, biblical claims included.
+    Accepts a JSON list of claim rows, or an object with `claims` and the required
+    per-sentence `dispositions` ledger."""
     import qa_gate
     rdir = run_dir(args.run_id)
-    claims = json.load(open(args.file, encoding="utf-8")) if os.path.isfile(args.file) \
+    data = json.load(open(args.file, encoding="utf-8")) if os.path.isfile(args.file) \
         else json.loads(args.file)
-    res = qa_gate.record_factcheck(rdir, claims, reviewer=args.reviewer)
+    if isinstance(data, dict) and "claims" in data:
+        claims = data.get("claims") or []
+        dispositions = data.get("dispositions") or []
+    else:
+        claims, dispositions = data or [], []
+    res = qa_gate.record_factcheck(rdir, claims, reviewer=args.reviewer,
+                                   dispositions=dispositions)
     return out(res, 0 if res.get("ok") else 2)
 
 
