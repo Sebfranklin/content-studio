@@ -573,21 +573,12 @@ def cmd_draft(args):
 
 
 def set_stage(rdir, stage, **extra):
-    """Idempotent run stage marker so a crash is resumable, not repeated."""
-    import fcntl as _f
-    path = os.path.join(rdir, "stage.json")
-    lockp = path + ".lock"
+    """Idempotent run stage marker so a crash is resumable, not repeated.
+
+    One writer for stage.json, shared with run_layout.mark_stage: the marker and the
+    ticket that owns it can no longer disagree (§D11)."""
     os.makedirs(rdir, exist_ok=True)
-    with open(lockp, "a+", encoding="utf-8") as _lf:
-        _f.flock(_lf.fileno(), _f.LOCK_EX)
-        try:
-            cur = read_json(path, {}) or {}
-            cur.update({"stage": stage, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-            cur.update(extra)
-            write_json(path, cur)
-            return cur
-        finally:
-            _f.flock(_lf.fileno(), _f.LOCK_UN)
+    return layout.set_stage(rdir, stage, "started", extra=extra)
 
 
 def resolve_render_ratio(arg_ratio, brief, draft):
@@ -851,14 +842,46 @@ def cmd_status(args):
     rdir = run_dir(args.run_id)
     paths = layout.canonical_paths(rdir)
     missing = [k for k, p in paths.items() if k != "out" and not os.path.exists(p)]
+    import qa_gate
     return out({"ok": True, "run_id": args.run_id, "stage": layout.stage_of(rdir),
-                "tickets": layout.ticket_states(rdir), "missing": missing,
+                "marker": layout.stage_status(rdir),
+                "tickets": layout.ticket_states(rdir),
+                "ticket_problems": layout.ticket_problems(rdir),
+                "review_problems": qa_gate.review_problems(rdir), "missing": missing,
                 "canonical": {k: os.path.relpath(v, ROOT) for k, v in paths.items()}})
 
 
 def cmd_ticket(args):
     rdir = run_dir(args.run_id)
     res = layout.set_ticket(rdir, args.name, args.status, args.evidence or [])
+    return out(res, 0 if res.get("ok") else 2)
+
+
+def cmd_review(args):
+    """Record a reviewer's own verdict on a ticket. Only a PASS lets it close."""
+    rdir = run_dir(args.run_id)
+    res = layout.record_review(rdir, args.name, args.verdict, args.reviewer,
+                              note=getattr(args, "note", "") or "")
+    return out(res, 0 if res.get("ok") else 2)
+
+
+def cmd_critic(args):
+    """Persist a critic reply only if it is complete, explicit and PASS, bound to the
+    script hash it reviewed (§D3). The same parser guards 05_critic.md on render."""
+    import qa_gate
+    rdir = run_dir(args.run_id)
+    text = open(args.file, encoding="utf-8").read() if os.path.isfile(args.file) else args.file
+    res = qa_gate.record_critic(rdir, text, reviewer=args.reviewer)
+    return out(res, 0 if res.get("ok") else 2)
+
+
+def cmd_factcheck(args):
+    """A source-linked fact-check record for ticket 04, biblical claims included."""
+    import qa_gate
+    rdir = run_dir(args.run_id)
+    claims = json.load(open(args.file, encoding="utf-8")) if os.path.isfile(args.file) \
+        else json.loads(args.file)
+    res = qa_gate.record_factcheck(rdir, claims, reviewer=args.reviewer)
     return out(res, 0 if res.get("ok") else 2)
 
 
@@ -935,6 +958,26 @@ def main():
     p.add_argument("status", choices=["OPEN", "DONE", "BLOCKED"])
     p.add_argument("--evidence", action="append", default=[])
     p.set_defaults(fn=cmd_ticket)
+
+    p = sub.add_parser("review")
+    p.add_argument("run_id")
+    p.add_argument("name")
+    p.add_argument("verdict", choices=["PASS", "FAIL", "pass", "fail"])
+    p.add_argument("--reviewer", required=True, help="who is judging this ticket")
+    p.add_argument("--note", default="")
+    p.set_defaults(fn=cmd_review)
+
+    p = sub.add_parser("critic")
+    p.add_argument("run_id")
+    p.add_argument("--file", required=True, help="critic reply text (or a path to it)")
+    p.add_argument("--reviewer", default="critic")
+    p.set_defaults(fn=cmd_critic)
+
+    p = sub.add_parser("factcheck")
+    p.add_argument("run_id")
+    p.add_argument("--file", required=True, help="JSON claims [{claim, source_url}] or a path")
+    p.add_argument("--reviewer", default="factcheck")
+    p.set_defaults(fn=cmd_factcheck)
 
     p = sub.add_parser("suggest")
     p.add_argument("track", choices=["personal", "trixel"])

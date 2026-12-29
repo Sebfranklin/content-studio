@@ -31,9 +31,14 @@ def _dir(name):
     return tempfile.mkdtemp(prefix="cs-%s-" % name)
 
 
-def _ticket_text(name, status="OPEN"):
-    return ("# Ticket %s\nStatus: %s\nOwner: agent\n\n## Evidence\n- Paths / commands:\n"
-            "- Critic verdict: OPEN\n" % (name, status))
+def _ticket_text(name, status="OPEN", *, ticked=True, verdict="PASS (reviewer: test-reviewer)",
+                 evidence="brief.json, scripts/qa_gate.py", reviewer="test-reviewer"):
+    """A ticket the gates accept: surfaced evidence, ticked criteria, a reviewer verdict."""
+    box = "- [x] met\n" if ticked else "- [ ] not yet met\n"
+    return ("# Ticket %s\nStatus: %s\nOwner: agent\n\n## Acceptance criteria\n%s\n"
+            "## Critic verification\n- Reviewer: %s\n- Critic verdict: %s\n\n"
+            "## Evidence\n- Paths / commands: %s\n"
+            % (name, status, box, reviewer, verdict, evidence))
 
 
 def make_run(base, rid, *, shots=None, words=None, voice=True, caption="caption text",
@@ -250,10 +255,18 @@ def test_studio_new_resumes_by_run_id(monkeypatch_runs=True):
 def test_ticket_update_is_atomic_and_honest():
     base = _dir("tickets")
     rdir = make_run(base, "run-t")
+    # DONE without a reviewer verdict is refused, and the status is left alone.
+    open(os.path.join(rdir, "tickets", "09-video-build.md"), "w").write(
+        _ticket_text("09-video-build.md", verdict="OPEN"))
+    res = rl.set_ticket(rdir, "09-video-build.md", "DONE", ["out/film.mp4 12 MB"])
+    assert not res["ok"] and "verdict" in res["error"], res
+    assert "Status: OPEN" in open(os.path.join(rdir, "tickets", "09-video-build.md")).read()
+    # A recorded reviewer PASS unlocks it, and the verdict survives the status write.
+    assert rl.record_review(rdir, "09-video-build.md", "PASS", "critic-1")["ok"]
     assert rl.set_ticket(rdir, "09-video-build.md", "DONE", ["out/film.mp4 12 MB"])["ok"]
     text = open(os.path.join(rdir, "tickets", "09-video-build.md")).read()
     assert "Status: DONE" in text and "out/film.mp4 12 MB" in text
-    assert "Critic verdict: PENDING REVIEW" in text
+    assert "Critic verdict: PASS (reviewer: critic-1)" in text, text
     # A failed stage marks BLOCKED, never DONE.
     rl.mark_stage(rdir, "delivery", False, ["encode failed"], note="encoder exit 1")
     text = open(os.path.join(rdir, "tickets", "11-qa-delivery.md")).read()
@@ -267,6 +280,25 @@ def test_ticket_update_is_atomic_and_honest():
 
 
 # ------------------------------------------------------------- render validation
+
+def _approve(rdir, through=8):
+    """The approvals a run needs before it may render: tickets 00-07 DONE, a critic
+    PASS bound to the script, a source-linked fact-check, and recorded lineage."""
+    import qa_gate
+    os.makedirs(os.path.join(rdir, "tickets"), exist_ok=True)
+    for t in TICKETS[:through]:
+        open(os.path.join(rdir, "tickets", t), "w").write(_ticket_text(t, "DONE"))
+    body = "This is the spoken body that was approved and voiced."
+    open(os.path.join(rdir, "04_script.md"), "w").write(
+        "# 04_script.md\n\nRun: fixture\n\n## Spoken script\n\n" + body + "\n")
+    open(os.path.join(rdir, "07_tts.txt"), "w").write(body + "\n")
+    qa_gate.record_critic(rdir, CRITIC_OK, reviewer="critic-fixture")
+    qa_gate.record_factcheck(
+        rdir, [{"claim": "three things", "source_url": "https://example.test/source"}],
+        reviewer="factcheck-fixture")
+    qa_gate.record_lineage(rdir)
+    return rdir
+
 
 def _fixture_run(base, *, caption="ok caption", plan="ok plan", scenes=2,
                  words=None, shots=None, images=True, voice=True):
@@ -291,6 +323,7 @@ def _fixture_run(base, *, caption="ok caption", plan="ok plan", scenes=2,
         rows.append({"scene": n, "file": rel})
     os.makedirs(os.path.join(rdir, "scenes"), exist_ok=True)
     json.dump({"count": scenes, "scenes": rows}, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
+    _approve(rdir)
     return rdir
 
 
@@ -567,6 +600,7 @@ def test_render_video_end_to_end():
                   open(os.path.join(real, "scenes", "scenes.json"), "w"))
         for t in TICKETS:
             open(os.path.join(real, "tickets", t), "w").write(_ticket_text(t))
+        _approve(real)
         p = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "render_video.py"),
                             rid, "--max-mb", "25"], capture_output=True, text=True, timeout=600)
         out = json.loads(p.stdout)
@@ -576,8 +610,10 @@ def test_render_video_end_to_end():
         assert os.path.getsize(out["video"]) > 1000
         t9 = open(os.path.join(real, "tickets", "09-video-build.md")).read()
         assert "Status: DONE" in t9 and "scene clips" in t9, t9
+        # A local page is not a delivery: ticket 11 stays BLOCKED until a URL and a
+        # 200 receipt exist (task 11). The page itself is already allowed to exist.
         t11 = open(os.path.join(real, "tickets", "11-qa-delivery.md")).read()
-        assert "Status: DONE" in t11 and "page written after checks" in t11, t11
+        assert "Status: BLOCKED" in t11 and "delivery receipt" in t11, t11
         # Failures never land as DONE: no caption means no ticket mark and no page.
         open(os.path.join(real, "08_caption.md"), "w").write("")
         os.remove(os.path.join(real, "out", "index.html"))
@@ -662,6 +698,444 @@ def test_writer_402_falls_to_next_route():
     assert entry["model"] == "live-model", entry
     assert any("402" in s for s in entry.get("skipped", [])), entry
     assert len(seen) == 2, seen
+
+
+# ----------------------------------------------- task 4: spoken lineage + numbers
+
+SPOKEN = ("Porn is sweet. According to a national sample of 2,075 American adults, "
+          "11 percent said so.")
+SCRIPT_MD = ("# 04_script.md\n\nRun: run-l\n\n## Spoken script (display spelling)\n\n"
+             + SPOKEN + "\n")
+
+
+def _lineage_run(base, *, stt_number="2,075", script=SCRIPT_MD):
+    rdir = make_run(base, "run-l")
+    os.makedirs(os.path.join(rdir, "audio"), exist_ok=True)
+    open(os.path.join(rdir, "04_script.md"), "w").write(script)
+    open(os.path.join(rdir, "07_tts.txt"), "w").write(SPOKEN + "\n")
+    tokens = ("porn is sweet according to a national sample of %s american adults "
+              "11 percent said so" % stt_number).split()
+    words = {"timing": "seconds",
+             "words": [{"text": t, "start": i * 0.4, "end": i * 0.4 + 0.35}
+                       for i, t in enumerate(tokens)]}
+    json.dump(words, open(os.path.join(rdir, "audio", "stt-words.json"), "w"))
+    return rdir
+
+
+def test_spoken_lineage_and_numeric_gate():
+    import qa_gate
+    base = _dir("lineage")
+    rdir = _lineage_run(base)
+
+    # The approved input, hashed once: passes.
+    assert qa_gate.record_lineage(rdir)["ok"]
+    problems, notes = render_video.lineage_gate(rdir)
+    assert problems == [], problems
+    assert notes["script_sha256"] == qa_gate.body_hash(qa_gate.script_body(rdir))
+
+    # A sentence edited after QA leaves the lineage stale: fails closed.
+    open(os.path.join(rdir, "04_script.md"), "a").write("\nOne more line added after QA.\n")
+    problems, _ = render_video.lineage_gate(rdir)
+    assert any("04_script.md changed since QA" in p for p in problems), problems
+
+    # Restored, but the transcript now says 275 where the script says 2,075.
+    # A comma/space difference (2,075 vs 2075) is formatting, not a mismatch.
+    os.remove(os.path.join(rdir, "04_script.md"))
+    open(os.path.join(rdir, "04_script.md"), "w").write(SCRIPT_MD)
+    qa_gate.record_lineage(rdir)
+    stt = json.load(open(os.path.join(rdir, "audio", "stt-words.json")))
+    next(w for w in stt["words"] if w["text"] == "2,075")["text"] = "2075"
+    json.dump(stt, open(os.path.join(rdir, "audio", "stt-words.json"), "w"))
+    problems, _ = render_video.lineage_gate(rdir)
+    assert not any("number" in p for p in problems), problems
+
+    stt = json.load(open(os.path.join(rdir, "audio", "stt-words.json")))
+    next(w for w in stt["words"] if w["text"] == "2075")["text"] = "275"
+    json.dump(stt, open(os.path.join(rdir, "audio", "stt-words.json"), "w"))
+    problems, notes = render_video.lineage_gate(rdir)
+    assert any("275" in p and "2075" in p for p in problems), problems
+    assert any("Word token differences" in d for d in notes.get("script_vs_stt", [])), notes
+
+    # A run with no lineage record at all is a missing approval, not a pass.
+    os.remove(os.path.join(rdir, "05_qa.json")) if os.path.exists(
+        os.path.join(rdir, "05_qa.json")) else None
+    problems, _ = render_video.lineage_gate(rdir)
+    assert any("lineage" in p.lower() for p in problems), problems
+    shutil.rmtree(base, ignore_errors=True)
+
+
+# ----------------------------------------------------- task 5: real ticket gates
+
+def test_ticket_prerequisites_and_delivery_order():
+    base = _dir("ticket-gate")
+    rdir = make_run(base, "run-tp", tickets=False)
+
+    # Missing tickets block, named.
+    problems = rl.ticket_problems(rdir, rl.TICKETS[:9])
+    assert problems and all("missing" in p for p in problems), problems
+
+    os.makedirs(os.path.join(rdir, "tickets"), exist_ok=True)
+    for t in rl.TICKETS:
+        open(os.path.join(rdir, "tickets", t), "w").write(_ticket_text(t, "DONE"))
+
+    # An unchecked criterion blocks even when the status says DONE.
+    open(os.path.join(rdir, "tickets", "06-image-prompts.md"), "w").write(
+        _ticket_text("06-image-prompts.md", "DONE", ticked=False))
+    problems = rl.ticket_problems(rdir, ["06-image-prompts.md"])
+    assert any("unchecked criterion" in p for p in problems), problems
+
+    # A DONE with no reviewer id / PENDING verdict blocks.
+    open(os.path.join(rdir, "tickets", "06-image-prompts.md"), "w").write(
+        _ticket_text("06-image-prompts.md", "DONE", verdict="PENDING REVIEW"))
+    problems = rl.ticket_problems(rdir, ["06-image-prompts.md"])
+    assert any("verdict" in p for p in problems), problems
+
+    # An evidence line that names no file on disk is not evidence.
+    open(os.path.join(rdir, "tickets", "06-image-prompts.md"), "w").write(
+        _ticket_text("06-image-prompts.md", "DONE", evidence="we looked at it, trust me"))
+    problems = rl.ticket_problems(rdir, ["06-image-prompts.md"])
+    assert any("evidence names no" in p for p in problems), problems
+
+    # Complete tickets clear the check.
+    open(os.path.join(rdir, "tickets", "06-image-prompts.md"), "w").write(
+        _ticket_text("06-image-prompts.md", "DONE"))
+    assert rl.ticket_problems(rdir, rl.TICKETS[:11]) == []
+
+    # Delivery order: 00-10 done and 12 reviewed before publishing; 11 only after the
+    # remote check; 12 finishes with the final delivery confirmation. No circular wait.
+    for t in rl.TICKETS[:11]:
+        open(os.path.join(rdir, "tickets", t), "w").write(_ticket_text(t, "DONE"))
+    open(os.path.join(rdir, "tickets", "11-qa-delivery.md"), "w").write(
+        _ticket_text("11-qa-delivery.md", "OPEN", ticked=False))
+    open(os.path.join(rdir, "tickets", "12-critic-review.md"), "w").write(
+        _ticket_text("12-critic-review.md", "OPEN", ticked=False))
+    pre = rl.pre_publish_problems(rdir)
+    assert any("12-critic-review.md" in p for p in pre), pre
+
+    open(os.path.join(rdir, "tickets", "12-critic-review.md"), "w").write(
+        _ticket_text("12-critic-review.md", "DONE",
+                     evidence="prepared local artifacts: brief.json, shots.json"))
+    assert rl.pre_publish_problems(rdir) == []
+
+    # 11 cannot close before the remote receipt: its own criteria are still open.
+    post = rl.post_publish_problems(rdir)
+    assert any("11-qa-delivery.md" in p for p in post), post
+
+    open(os.path.join(rdir, "tickets", "11-qa-delivery.md"), "w").write(
+        _ticket_text("11-qa-delivery.md", "DONE",
+                     evidence="https://example.test/page 200 page+pack+fallback: brief.json"))
+    open(os.path.join(rdir, "tickets", "12-critic-review.md"), "w").write(
+        _ticket_text("12-critic-review.md", "DONE",
+                     evidence="final delivery confirmed: brief.json"))
+    assert rl.post_publish_problems(rdir) == [], rl.post_publish_problems(rdir)
+    shutil.rmtree(base, ignore_errors=True)
+
+
+# ---------------------------------------------- task 6: critic + fact-check records
+
+CRITIC_OK = """# 05_critic.md
+
+Critic: test persona.
+
+**Hook: 7/10**
+line
+**Curiosity: 8/10**
+**Tension: 7/10**
+**Rhythm: 8/10**
+**Payoff: 7/10**
+**Loop: 6/10**
+**Voice: 8/10**
+
+VERDICT: PASS
+"""
+
+
+def test_critic_records_are_required():
+    import qa_gate
+    base = _dir("critic")
+    rdir = _lineage_run(base)
+    assert qa_gate.record_lineage(rdir)["ok"]
+
+    # No record at all blocks draft DONE.
+    problems = qa_gate.review_problems(rdir)
+    assert any("critic record" in p.lower() for p in problems), problems
+
+    # Truncated: no verdict and four scores. Refused at write time.
+    res = qa_gate.record_critic(rdir, CRITIC_OK.split("**Rhythm")[0], reviewer="critic-1")
+    assert not res["ok"] and "score" in res["error"].lower(), res
+
+    # A FAIL verdict cannot close the draft either.
+    res = qa_gate.record_critic(rdir, CRITIC_OK.replace("VERDICT: PASS", "VERDICT: FAIL"),
+                                reviewer="critic-1")
+    assert not res["ok"] and "FAIL" in res["error"], res
+
+    # A PASS bound to a script that has since changed is stale.
+    assert qa_gate.record_critic(rdir, CRITIC_OK, reviewer="critic-1")["ok"]
+    open(os.path.join(rdir, "04_script.md"), "a").write("\nA new sentence.\n")
+    assert qa_gate.record_lineage(rdir)["ok"]
+    problems = qa_gate.review_problems(rdir)
+    assert any("stale" in p.lower() for p in problems), problems
+
+    # Restored script + fresh PASS: only the fact-check record is still missing.
+    os.remove(os.path.join(rdir, "04_script.md"))
+    open(os.path.join(rdir, "04_script.md"), "w").write(SCRIPT_MD)
+    qa_gate.record_lineage(rdir)
+    assert qa_gate.record_critic(rdir, CRITIC_OK, reviewer="critic-1")["ok"]
+    problems = qa_gate.review_problems(rdir)
+    assert problems and all("fact-check" in p for p in problems), problems
+
+    # A fact-check with no source link is refused; a linked one passes.
+    res = qa_gate.record_factcheck(rdir, [{"claim": "2,075 adults", "source_url": ""}],
+                                   reviewer="factcheck-1")
+    assert not res["ok"], res
+    assert qa_gate.record_factcheck(
+        rdir, [{"claim": "2,075 adults", "source_url": "https://example.test/pew"}],
+        reviewer="factcheck-1")["ok"]
+    assert qa_gate.review_problems(rdir) == [], qa_gate.review_problems(rdir)
+
+    # 05_qa's platform score and scripture flag are not a critic verdict.
+    assert not qa_gate.parse_critic(json.dumps(
+        {"passed": True, "checks": {"scripture": False,
+                                    "check_tiktok": {"score": 100}}}))["ok"]
+    shutil.rmtree(base, ignore_errors=True)
+
+
+# ------------------------------------------------ task 7: Flow provenance receipts
+
+def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", url_suffix="=s0",
+                    width=1080, reference=True, receipt=True):
+    rdir = make_run(base, rid)
+    json.dump({"track": "personal", "slot": "1", "idea": "flow",
+               "visual": "stickman reference, assets/personal/stickman-ref.png"},
+              open(os.path.join(rdir, "brief.json"), "w"))
+    os.makedirs(os.path.join(rdir, "scenes"), exist_ok=True)
+    rows = [{"scene": 1, "file": "scenes/scene-01.jpg",
+             "flow_src": "https://flow.example/img/abc" + url_suffix,
+             "bytes": 90000, "sha256": "a" * 64, "model": model,
+             "width": width, "height": 1376}]
+    json.dump({"count": 1, "scenes": rows}, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
+    if receipt:
+        json.dump({"project_id": "proj-1", "model": model,
+                   "browser_lock": {"owner": "run-f", "held": True},
+                   "download": {"ok": True, "zip": "flow.zip", "bytes": 1234},
+                   "reference_upload": {"ok": bool(reference),
+                                        "path": "assets/personal/stickman-ref.png",
+                                        "sha256": "a" * 64}},
+                  open(os.path.join(rdir, "flow-receipt.json"), "w"))
+    return rdir
+
+
+def test_flow_receipt_gate():
+    import ref_check
+    base = _dir("flow")
+    rdir = _provenance_run(base)
+
+    # No meaning-check record yet: ticket 06 cannot close on an attachment boolean.
+    problems = ref_check.meaning_check_problems(rdir)
+    assert any("meaning check" in p.lower() for p in problems), problems
+    assert ref_check.record_meaning_check(rdir, "PASS", reviewer="eye-1")["ok"]
+
+    assert ref_check.run_provenance_problems(rdir) == [], ref_check.run_provenance_problems(rdir)
+
+    # A thumbnail URL is not the fetched file.
+    rdir2 = _provenance_run(base, "run-f2", url_suffix="=s512-rw")
+    ref_check.record_meaning_check(rdir2, "PASS", reviewer="eye-1")
+    assert any("=s0" in p for p in ref_check.run_provenance_problems(rdir2))
+
+    # An upscaled thumbnail (512 px wide) is refused on recorded metadata alone.
+    rdir3 = _provenance_run(base, "run-f3", width=512)
+    ref_check.record_meaning_check(rdir3, "PASS", reviewer="eye-1")
+    assert any("512" in p for p in ref_check.run_provenance_problems(rdir3))
+
+    # The model is part of the provenance.
+    rdir4 = _provenance_run(base, "run-f4", model="nano-banana-3")
+    ref_check.record_meaning_check(rdir4, "PASS", reviewer="eye-1")
+    assert any("model" in p for p in ref_check.run_provenance_problems(rdir4))
+
+    # Receipt missing, or uploaded-but-never-attached, blocks a reference-dependent run.
+    rdir5 = _provenance_run(base, "run-f5", receipt=False)
+    ref_check.record_meaning_check(rdir5, "PASS", reviewer="eye-1")
+    assert any("receipt" in p.lower() for p in ref_check.run_provenance_problems(rdir5))
+    rdir6 = _provenance_run(base, "run-f6", reference=False)
+    ref_check.record_meaning_check(rdir6, "PASS", reviewer="eye-1")
+    assert any("attach" in p.lower() or "reference" in p.lower()
+               for p in ref_check.run_provenance_problems(rdir6))
+
+    # The site selftest still passes.
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ref_check.py"),
+                        "--selftest"], capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout
+    shutil.rmtree(base, ignore_errors=True)
+
+
+# ------------------------------------------------------- task 8: measured sound
+
+def test_sound_receipt_uses_final_measurements():
+    # Mocked measurements, exactly as an ebur128 run would report them.
+    peak = render_video.sound_problems(-14.7, -0.9, planned_sfx=0, cue_count=0)
+    assert any("true peak" in p for p in peak), peak
+    lufs = render_video.sound_problems(-16.2, -2.0, planned_sfx=0, cue_count=0)
+    assert any("LUFS" in p for p in lufs), lufs
+    silent = render_video.sound_problems(-14.0, -2.0, planned_sfx=3, cue_count=0)
+    assert any("SFX" in p for p in silent), silent
+    assert render_video.sound_problems(-14.0, -2.0, planned_sfx=3, cue_count=3) == []
+    assert render_video.sound_problems(-13.2, -1.6, planned_sfx=0, cue_count=0) == []
+
+    # The real measurement function reads a real encoded file, audio only.
+    base = _dir("sound")
+    track = os.path.join(base, "tone.mp3")
+    _make_mp3(track, duration=2)
+    got = render_video.measure_loudness(track)
+    assert {"integrated_lufs", "true_peak_dbtp"} <= set(got), got
+    assert got["integrated_lufs"] is not None and got["sha256"]
+    shutil.rmtree(base, ignore_errors=True)
+
+
+# ----------------------------------------------------- task 9: recorded motion
+
+def test_recorded_motion_drives_expressions():
+    push = {"scene": 1, "motion": "strong push in", "anchor": "honey drop at x~52%, y~38%"}
+    drift = {"scene": 2, "motion": "slow drift", "anchor": "screen glow at x~44%, y~58%"}
+    back = {"scene": 3, "motion": "pull back", "anchor": "centre"}
+
+    a1, a2, a3 = (render_video.motion_expr(r, 90) for r in (push, drift, back))
+    # Reordering the rows must not change any shot's own expression.
+    b2, b1, b3 = (render_video.motion_expr(r, 90) for r in (drift, push, back))
+    assert a1 == b1 and a2 == b2 and a3 == b3, (a1, b1, a2, b2)
+    assert a1 != a2 and a1 != a3
+
+    # The anchor is the crop point, so moving it moves the expression.
+    moved = dict(push, anchor="hook barb at x~18%, y~80%")
+    assert render_video.motion_expr(moved, 90) != a1
+    # ... and it is readable from the recorded prose, not invented.
+    z, x, y = render_video.motion_expr(push, 90)
+    assert "0.520" in x and "0.380" in y, (x, y)
+
+    # An unsupported camera move fails instead of falling back to an index.
+    with_unknown = dict(push, motion="whip pan")
+    try:
+        render_video.motion_expr(with_unknown, 90)
+        raise AssertionError("unknown motion did not raise")
+    except ValueError as e:
+        assert "whip pan" in str(e)
+    # An out-of-range anchor fails too.
+    try:
+        render_video.motion_expr(dict(push, anchor="x~140%, y~50%"), 90)
+        raise AssertionError("out-of-range anchor did not raise")
+    except ValueError as e:
+        assert "anchor" in str(e).lower()
+
+    # validate() names the unknown motion and renders nothing.
+    base = _dir("motion")
+    rdir = _fixture_run(base)
+    shots = json.load(open(os.path.join(rdir, "shots.json")))
+    shots[0]["motion"] = "whip pan"
+    json.dump(shots, open(os.path.join(rdir, "shots.json"), "w"))
+    ok, problems, _, _ = render_video.validate(rdir)
+    assert not ok and any("whip pan" in p for p in problems), problems
+    shutil.rmtree(base, ignore_errors=True)
+
+
+# ---------------------------------------------------------- task 10: cadence
+
+def test_cadence_gate():
+    assert render_video.cadence_problems(30, 147.7)  # the delivered film
+    assert render_video.cadence_problems(40, 80.0) == []
+    assert render_video.cadence_problems(60, 80.0) == []
+    assert render_video.cadence_problems(39, 80.0)
+    assert render_video.cadence_problems(61, 80.0)
+    assert render_video.cadence_problems(0, 80.0)
+    # No voice yet: nothing to measure, and no silent pass either.
+    assert any("voice" in p for p in render_video.cadence_problems(30, 0))
+
+
+# ------------------------------------------------------ task 11: delivery pack
+
+def test_remote_delivery_gate():
+    base = _dir("delivery-pack")
+    rdir = make_run(base, "run-d")
+    out = os.path.join(rdir, "out")
+    os.makedirs(out, exist_ok=True)
+    film = os.path.join(out, "film-hevc.mp4")
+    open(film, "wb").write(b"film" * 100)
+    film_sha = render_video.file_sha256(film)
+    cap = os.path.join(rdir, "08_caption.md")
+    open(cap, "w").write("Caption.\n#tag\n")
+    src = os.path.join(rdir, "02_facts.json")
+    open(src, "w").write(json.dumps([{"url": "https://example.test/pew"}]))
+
+    pack = render_video.write_pack(rdir, out, film, cap, [src], waiver="240p waived by owner")
+    assert pack["ok"] and os.path.isfile(pack["path"]), pack
+    names = render_video.pack_members(pack["path"])
+    assert any(n.endswith(".mp4") for n in names), names
+    assert any("caption" in n for n in names) and any("source" in n for n in names), names
+
+    good = {"url": "https://preview.example.test/run-d/",
+            "page": {"url": "https://preview.example.test/run-d/", "http": 200},
+            "pack": {"url": "https://preview.example.test/run-d/pack.zip", "http": 200},
+            "fallback": {"url": "https://preview.example.test/run-d/fallback.mp4", "http": 200},
+            "video_sha256": film_sha, "pack_sha256": render_video.file_sha256(pack["path"]),
+            "waiver": "240p copy waived by the owner for this run, 2026-12-29",
+            "checked_at": "2026-12-29T07:00:00+00:00"}
+    assert render_video.delivery_receipt_problems(good, video_path=film,
+                                                 pack_path=pack["path"]) == [], \
+        render_video.delivery_receipt_problems(good, video_path=film, pack_path=pack["path"])
+
+    # Each single defect blocks, and none of them is a style opinion.
+    for field, value, needle in (
+            ("url", "", "URL"),
+            ("pack", None, "pack"),
+            ("fallback", None, "fallback"),
+            ("page", {"url": "https://preview.example.test/run-d/", "http": 404}, "200"),
+            ("pack", {"url": "https://preview.example.test/run-d/pack.zip", "http": 403}, "200"),
+            ("video_sha256", "b" * 64, "hash")):
+        bad = dict(good)
+        bad[field] = value
+        problems = render_video.delivery_receipt_problems(bad, video_path=film,
+                                                          pack_path=pack["path"])
+        assert problems and any(needle in p for p in problems), (field, problems)
+    # A missing receipt entirely is not a pass either.
+    assert render_video.delivery_receipt_problems({})
+    shutil.rmtree(base, ignore_errors=True)
+
+
+# ------------------------------------------------------------- task 12: stage.json
+
+def test_stage_and_ticket_consistency():
+    base = _dir("stage")
+    rdir = make_run(base, "run-s")
+
+    # A failed transition records the attempt and the truth, and never says done.
+    res = rl.mark_stage(rdir, "delivery", False, ["encode failed"], note="encoder exit 1")
+    assert res["ok"] and res["status"] == "BLOCKED", res
+    marker = json.load(open(os.path.join(rdir, "stage.json")))
+    assert marker["stage"] == "delivery" and marker["status"] == "blocked", marker
+    assert rl.stage_of(rdir) == "delivery"
+
+    # A successful transition writes the marker and the ticket together.
+    res = rl.mark_stage(rdir, "captions", True, ["captions.ass: 155 cues"])
+    assert res["ok"] and res["status"] == "DONE", res
+    marker = json.load(open(os.path.join(rdir, "stage.json")))
+    assert marker["stage"] == "captions" and marker["status"] == "done", marker
+    assert rl.ticket_states(rdir)["08-captions-sync.md"] == "DONE"
+    st = rl.stage_status(rdir)
+    assert st["consistent"] and st["delivered"] is False, st
+
+    # A stage that fails its ticket prerequisites cannot advance the marker.
+    open(os.path.join(rdir, "tickets", "10-sound-design.md"), "w").write(
+        _ticket_text("10-sound-design.md", "OPEN", ticked=False))
+    res = rl.mark_stage(rdir, "sound", True, ["music 1, sfx 0"])
+    assert not res["ok"] and res["status"] == "BLOCKED", res
+    marker = json.load(open(os.path.join(rdir, "stage.json")))
+    assert marker["stage"] == "sound" and marker["status"] == "blocked", marker
+
+    # Local files in out/ do not make a delivered run.
+    os.makedirs(os.path.join(rdir, "out"), exist_ok=True)
+    open(os.path.join(rdir, "out", "index.html"), "w").write("<html>local</html>")
+    open(os.path.join(rdir, "out", "film-hevc.mp4"), "wb").write(b"x" * 100)
+    assert rl.delivered(rdir) is False
+    assert rl.stage_status(rdir)["delivered"] is False
+    shutil.rmtree(base, ignore_errors=True)
 
 
 # ----------------------------------------------------------------------- helpers

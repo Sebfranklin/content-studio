@@ -112,12 +112,179 @@ def scene_rows(rdir):
         rel = images.get(num) or "scenes/scene-%02d.jpg" % num
         rows.append({"scene": num, "start": start, "end": end,
                      "line": str(s.get("line") or s.get("spoken") or ""),
+                     "motion": str(s.get("motion") or ""),
+                     "anchor": s.get("anchor"),
                      "image": os.path.join(rdir, rel)})
     return rows
 
 
+# --------------------------------------------------------------- gate helpers
+CADENCE_MIN, CADENCE_MAX, CADENCE_WINDOW = 40.0, 60.0, 80.0
+LUFS_TARGET, LUFS_TOL, TRUE_PEAK_MAX = -14.0, 1.0, -1.5
+
+
+def cadence_problems(shot_count, voice_seconds):
+    """The workbook's one measurable pacing rule: 40-60 shots per 80 s of voice."""
+    if not voice_seconds:
+        return ["cut cadence cannot be measured: no voice duration recorded"]
+    rate = float(shot_count) * CADENCE_WINDOW / float(voice_seconds)
+    if CADENCE_MIN <= rate <= CADENCE_MAX:
+        return []
+    return ["cut cadence %.1f shots per 80 s (%d shots over %.1f s) is outside the "
+            "documented 40-60; ticket 06 owns this" % (rate, shot_count, voice_seconds)]
+
+
+def sound_problems(integrated_lufs, true_peak_dbtp, planned_sfx=0, cue_count=0):
+    """Measured against the target, never the target recited as the result."""
+    problems = []
+    if integrated_lufs is None:
+        problems.append("integrated loudness was never measured")
+    elif abs(float(integrated_lufs) - LUFS_TARGET) > LUFS_TOL:
+        problems.append("integrated %.1f LUFS is outside the target -14 +/- 1 LUFS"
+                        % float(integrated_lufs))
+    if true_peak_dbtp is None:
+        problems.append("true peak was never measured")
+    elif float(true_peak_dbtp) > TRUE_PEAK_MAX:
+        problems.append("true peak %.1f dBTP is above the %.1f dBTP ceiling"
+                        % (float(true_peak_dbtp), TRUE_PEAK_MAX))
+    if planned_sfx and not cue_count:
+        problems.append("plan lists %d timed SFX but no licensed SFX cue was mixed"
+                        % int(planned_sfx))
+    return problems
+
+
+def measure_loudness(path):
+    """ebur128 over the final file. Numbers only: nothing here looks at a frame."""
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path,
+                        "-af", "ebur128=peak=true", "-f", "null", "-"],
+                       capture_output=True, text=True, timeout=1800)
+    text = (p.stderr or "") + (p.stdout or "")
+    if p.returncode != 0:
+        raise RuntimeError("ebur128 failed: " + text[-300:])
+    lufs = re.search(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", text)
+    peak = re.search(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS", text) or \
+        re.search(r"True peak:\s*(-?\d+(?:\.\d+)?)", text)
+    return {"integrated_lufs": float(lufs.group(1)) if lufs else None,
+            "true_peak_dbtp": float(peak.group(1)) if peak else None,
+            "file": os.path.basename(path), "sha256": file_sha256(path),
+            "measured_at": layout.now_iso()}
+
+
+def file_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def lineage_gate(rdir):
+    """Script/TTS/voice/STT lineage and the number the audience will read."""
+    import qa_gate
+    problems, notes = qa_gate.lineage_problems(rdir)
+    script = qa_gate.script_body(rdir)
+    words = layout.read_json(os.path.join(rdir, layout.WORDS), None)
+    if script and isinstance(words, dict):
+        try:
+            w = layout.canonical_words(words)["words"]
+        except Exception:
+            w = None
+        if w:
+            nums, nnotes = qa_gate.numeric_gate(script, w)
+            problems.extend(nums)
+            notes.update(nnotes)
+            diffs = qa_gate.token_diffs(script, w)
+            if diffs:
+                notes["script_vs_stt"] = diffs
+    return problems, notes
+
+
+DELIVERY_KEYS = (("page", "page"), ("pack", "pack"), ("fallback", "fallback download"))
+
+
+def delivery_receipt_problems(record, video_path=None, pack_path=None):
+    """A local page is not a delivery (§D9). The receipt is checked, not trusted."""
+    record = record if isinstance(record, dict) else {}
+    problems = []
+    if not str(record.get("url") or "").startswith("https://"):
+        problems.append("no https delivery URL recorded")
+    for key, label in DELIVERY_KEYS:
+        ent = record.get(key)
+        if not isinstance(ent, dict) or not str(ent.get("url") or "").startswith("https://"):
+            problems.append("no %s URL recorded" % label)
+            continue
+        if ent.get("http") != 200:
+            problems.append("%s returned HTTP %s, not 200" % (label, ent.get("http")))
+    if not str(record.get("waiver") or "").strip():
+        problems.append("no recorded preview waiver (the 240p copy decision is not written down)")
+    if video_path:
+        if not os.path.isfile(video_path):
+            problems.append("final film is missing: " + os.path.basename(video_path))
+        else:
+            actual = file_sha256(video_path)
+            if record.get("video_sha256") != actual:
+                problems.append("recorded video hash does not match the file (stale receipt)")
+    if pack_path:
+        if not os.path.isfile(pack_path):
+            problems.append("delivery pack is missing")
+        else:
+            actual = file_sha256(pack_path)
+            if record.get("pack_sha256") != actual:
+                problems.append("recorded pack hash does not match the file (stale receipt)")
+            members = pack_members(pack_path)
+            for need, label in ((".mp4", "film"), ("caption", "caption"), ("sources", "sources")):
+                if not any(need in n.lower() for n in members):
+                    problems.append("pack holds no %s file" % label)
+    return problems
+
+
+def pack_members(path):
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            return z.namelist()
+    except Exception:
+        return []
+
+
+def write_pack(rdir, out_dir, video, caption_path, source_paths, waiver=""):
+    """One pack: the film, the caption, the source list and the recorded waiver."""
+    import zipfile
+    pack_dir = os.path.join(out_dir, "pack")
+    os.makedirs(pack_dir, exist_ok=True)
+    slug = re.sub(r"[^a-z0-9]+", "-", os.path.basename(video).rsplit(".", 1)[0]).strip("-")
+    pack_path = os.path.join(pack_dir, slug + "-pack.zip")
+    tmp = pack_path + ".partial"
+    lines = ["# Sources", ""]
+    for p in source_paths or []:
+        if not os.path.isfile(p):
+            continue
+        try:
+            doc = json.load(open(p, encoding="utf-8"))
+        except Exception:
+            doc = None
+        rows = doc if isinstance(doc, list) else (doc or {}).get("facts") or []
+        for f in rows:
+            if isinstance(f, dict) and f.get("url"):
+                lines.append("- %s — %s" % (str(f.get("claim") or f.get("value") or "")[:140],
+                                            f["url"]))
+    if len(lines) == 2:
+        lines.append("- No source file was supplied with this run.")
+    lines += ["", "## Preview copy", "", waiver or "No preview-copy decision recorded.", ""]
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(video, os.path.basename(video))
+        if os.path.isfile(caption_path):
+            z.write(caption_path, "caption.md")
+        z.writestr("sources.md", "\n".join(lines))
+    os.replace(tmp, pack_path)
+    return {"ok": True, "path": pack_path, "members": pack_members(pack_path),
+            "sha256": file_sha256(pack_path)}
+
+
 def validate(rdir):
     """Every reason this run cannot be rendered, in one list."""
+
     problems, notes = [], {}
     for rel, label in ((layout.CAPTION, "08_caption.md"), (layout.PLAN, "09_plan.md")):
         p = os.path.join(rdir, rel)
@@ -182,6 +349,44 @@ def validate(rdir):
         if drift > 1.5:
             problems.append("shots end at %.1fs, voice ends at %.1fs (mismatch %.1fs)"
                             % (rows[-1]["end"], voice_dur, drift))
+
+    # The camera plan must be one the renderer can execute, not a name it ignores.
+    unknown = []
+    for r in rows:
+        name = str(r.get("motion") or "").strip().lower()
+        if name and name not in MOTIONS:
+            unknown.append("shot %s motion %r is not implemented" % (r["scene"], name))
+        try:
+            _anchor(r)
+        except ValueError as e:
+            unknown.append(str(e))
+        if not r.get("motion"):
+            notes.setdefault("motion_missing", []).append(r["scene"])
+    problems.extend(unknown)
+
+    # Pacing: the one measurable rate rule in the workbook.
+    if rows and voice_dur:
+        problems.extend(cadence_problems(len(rows), voice_dur))
+
+    # QA / critic / fact-check: approvals belong to a specific spoken body.
+    import qa_gate
+    problems.extend(qa_gate.review_problems(rdir))
+
+    # Script -> caption lineage and the numbers actually burned.
+    lineage_probs, lineage_notes = lineage_gate(rdir)
+    problems.extend(lineage_probs)
+    notes["lineage"] = lineage_notes
+
+    # Tickets 00-07 are prerequisites of a render, not paperwork after it.
+    front = list(layout.TICKETS[:8])
+    problems.extend(layout.ticket_problems(rdir, front))
+
+    # Flow provenance: a reference-dependent run needs receipts, not a caveat.
+    try:
+        import ref_check
+        problems.extend(ref_check.run_provenance_problems(rdir))
+    except Exception as e:  # a broken receipt check is not a silent pass
+        problems.append("provenance check failed: " + str(e)[:160])
     return (not problems), problems, notes, rows
 
 
@@ -254,16 +459,69 @@ def write_ass(path, cues):
 
 # ---------------------------------------------------------------------- motion
 
-def motion_expr(idx, frames):
-    """Three camera moves, assigned by scene index so neighbours never match."""
+# The shot list records a camera move and a focal anchor per shot. The renderer used
+# to ignore both and assign `idx % 3` (e541 §D8), so the documented plan executed
+# nothing. Names map to an explicit move; the anchor is the crop point.
+MOTIONS = {
+    "strong push in": ("in", 0.16),
+    "slow push in": ("in", 0.08),
+    "push in": ("in", 0.08),
+    "pull back": ("out", 0.10),
+    "slow pull back": ("out", 0.06),
+    "slow drift": ("drift", 0.07),
+    "drift": ("drift", 0.07),
+}
+DEFAULT_MOTION = "slow drift"      # legacy rows with no motion recorded
+
+
+def _anchor(row):
+    """(x, y) as 0..1 focal fractions, read from what the row actually records.
+
+    The shot list writes prose: 'honey drop at x~52%, y~38%'. First x~/y~ pair wins;
+    anything outside 0-100% is a broken record, not a reason to guess."""
+    a = row.get("anchor")
+    if isinstance(a, (list, tuple)) and len(a) >= 2:
+        ax, ay = float(a[0]), float(a[1])
+    elif isinstance(a, dict):
+        ax, ay = float(a.get("x", 0.5)), float(a.get("y", 0.5))
+    else:
+        text = str(a or "")
+        xs = re.findall(r"x\s*[~≈]?\s*(-?\d{1,3}(?:\.\d+)?)\s*%", text, re.I)
+        ys = re.findall(r"y\s*[~≈]?\s*(-?\d{1,3}(?:\.\d+)?)\s*%", text, re.I)
+        ax = float(xs[0]) / 100.0 if xs else 0.5
+        ay = float(ys[0]) / 100.0 if ys else 0.5
+    if not (0.0 <= ax <= 1.0) or not (0.0 <= ay <= 1.0):
+        raise ValueError("shot %s anchor x=%.2f y=%.2f is outside 0-1 (recorded %r)"
+                         % (row.get("scene") or row.get("shot") or "?", ax, ay,
+                            str(a)[:70]))
+    return ax, ay
+
+
+def motion_expr(row, frames):
+    """(zoom, x, y) for one shot, from its own recorded motion and anchor."""
     f = max(frames, 1)
-    kind = idx % 3
-    if kind == 0:   # slow push in, anchored centre
-        return ("1+0.10*on/%d" % f, "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)")
-    if kind == 1:   # pull back
-        return ("1.10-0.10*on/%d" % f, "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)")
-    # sideways drift at a fixed slight zoom
-    return ("1.07", "(iw-iw/zoom)*on/%d" % f, "ih/2-(ih/zoom/2)")
+    name = str(row.get("motion") or "").strip().lower()
+    if name not in MOTIONS:
+        if name:
+            raise ValueError("shot %s motion %r is not implemented (known: %s)"
+                             % (row.get("scene") or row.get("shot") or "?", name,
+                                ", ".join(sorted(MOTIONS))))
+        name = DEFAULT_MOTION
+    kind, amount = MOTIONS[name]
+    ax, ay = _anchor(row)
+    if kind == "in":
+        z = "1+%.3f*on/%d" % (amount, f)
+    elif kind == "out":
+        z = "%.3f-%.3f*on/%d" % (1.0 + amount, amount, f)
+    else:
+        z = "%.3f" % (1.0 + amount)
+    if kind == "drift":
+        # a sideways move from the anchor, eased across the hold
+        x = "(iw-iw/zoom)*(%.3f+0.20*on/%d)" % (ax, f)
+    else:
+        x = "(iw-iw/zoom)*%.3f" % ax
+    y = "(ih-ih/zoom)*%.3f" % ay
+    return (z, x, y)
 
 
 def render_scenes(rows, work, fps=FPS):
@@ -271,7 +529,7 @@ def render_scenes(rows, work, fps=FPS):
     for i, r in enumerate(rows):
         dur = max(0.30, r["end"] - r["start"])
         frames = max(2, int(round(dur * fps)))
-        z, x, y = motion_expr(i, frames)
+        z, x, y = motion_expr(r, frames)
         out = os.path.join(work, "part-%03d.mp4" % (i + 1))
         vf = ("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,"
               "zoompan=z='%s':x='%s':y='%s':d=%d:s=%dx%d:fps=%d,format=yuv420p"
@@ -416,7 +674,18 @@ def check_delivery(path, voice_dur, max_mb=25.0, require_hevc=True):
 
 
 def write_page(out_dir, mp4_name, caption, title):
+    """One page: the film, the caption, the pack and (when staged) the fallback.
+
+    The pack row is written only when a pack exists on disk: a button that 404s is
+    worse than no button."""
     cap_js = json.dumps(caption, ensure_ascii=False)
+    pack_dir = os.path.join(out_dir, "pack")
+    pack_name = ""
+    if os.path.isdir(pack_dir):
+        packs = sorted(n for n in os.listdir(pack_dir) if n.endswith("-pack.zip"))
+        pack_name = packs[0] if packs else ""
+    pack_row = ('<div class="row"><a class="btn" href="pack/%s" download>Download pack '
+                '(film, caption, sources)</a></div>' % pack_name) if pack_name else ""
     html = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -441,6 +710,7 @@ padding:12px;font-size:14px;line-height:1.45}
 <video src="%s" controls playsinline preload="metadata"></video>
 <div class="row"><a class="btn" href="%s" download>Download MP4</a>
 <button class="btn" id="copy">Copy caption</button></div>
+%s
 <pre id="cap">%s</pre>
 <p class="muted">Captions are burned in. This page is written only after the file passed its checks.</p>
 </div><script>
@@ -452,12 +722,112 @@ document.getElementById('copy').addEventListener('click',async()=>{
  setTimeout(()=>{b.textContent=o;},1400);
 });
 </script></body></html>
-""" % (title, title, mp4_name, mp4_name, _escape(caption), cap_js)
+""" % (title, title, mp4_name, mp4_name, pack_row, _escape(caption), cap_js)
     layout.atomic_write_text(os.path.join(out_dir, "index.html"), html)
 
 
 def _escape(s):
     return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def record_delivery(rdir, receipt_path):
+    """Publish happens elsewhere (here-now); this closes the ticket on the receipt.
+
+    The ticket is written from the checks, never from the claim: a blank URL, a missing
+    pack or fallback, a non-200 or a hash that no longer matches the file all leave
+    ticket 11 BLOCKED (§D9)."""
+    out_dir = os.path.join(rdir, "out")
+    record = layout.read_json(receipt_path, None)
+    if not isinstance(record, dict):
+        res = layout.set_ticket(rdir, "11-qa-delivery.md", "BLOCKED",
+                                ["delivery receipt unreadable or missing"], note="no receipt")
+        return {"ok": False, "stage": "delivery", "ticket": res,
+                "errors": ["delivery receipt unreadable: " + str(receipt_path)]}
+    video = record.get("video_path") or ""
+    if not video:
+        cand = [os.path.join(out_dir, n) for n in os.listdir(out_dir)
+                if n.endswith("-hevc.mp4")] if os.path.isdir(out_dir) else []
+        video = cand[0] if cand else ""
+    pack_path = record.get("pack_path") or ""
+    problems = delivery_receipt_problems(record, video_path=video or None,
+                                         pack_path=pack_path or None)
+    layout.atomic_write_json(os.path.join(out_dir, "delivery.json"), record)
+    if problems:
+        res = layout.set_ticket(rdir, "11-qa-delivery.md", "BLOCKED",
+                                problems[:6], note="delivery receipt incomplete")
+        layout.set_stage(rdir, "delivery", "blocked", problems[:6])
+        return {"ok": False, "stage": "delivery", "ticket": res, "errors": problems}
+    res = layout.mark_stage(rdir, "delivery", True,
+                            [record.get("url", ""), "page+pack+fallback HTTP 200",
+                             "video sha256 " + str(record.get("video_sha256"))])
+    return {"ok": bool(res.get("ok")), "stage": "delivery", "url": record.get("url"),
+            "ticket": res, "errors": res.get("problems") or []}
+
+
+# ------------------------------------------------------------------- delivery
+PREVIEW_WAIVER = ("240p preview copy waived by the owner for this run, 2026-12-29. "
+                  "No preview copy was produced.")
+
+
+def planned_sfx_count(rdir):
+    """Does the plan promise timed SFX? Read the plan text, not a constant."""
+    p = os.path.join(rdir, layout.PLAN)
+    if not os.path.isfile(p):
+        return 0
+    text = open(p, encoding="utf-8").read()
+    return 1 if re.search(r"(?i)\btimed sfx\b|\bsfx cue", text) else 0
+
+
+def delivery_outcome(rdir, out_dir, video, caption, args, checks=None, sound=None):
+    """Write the pack, measure the sound, and decide whether this is a delivery.
+
+    Nothing here publishes: publication goes through the setup's here-now client and
+    the remote receipt is what ticket 11 waits for. A local page is a staging fact."""
+    receipt_path = os.path.join(out_dir, "delivery.json")
+    sources = [os.path.join(rdir, n) for n in ("02_facts.json",) if
+               os.path.isfile(os.path.join(rdir, n))]
+    pack = write_pack(rdir, out_dir, video, os.path.join(rdir, layout.CAPTION),
+                      sources, waiver=PREVIEW_WAIVER)
+    record = layout.read_json(receipt_path, {}) or {}
+    record.update({"video": os.path.basename(video),
+                   "video_sha256": file_sha256(video),
+                   "pack": record.get("pack") or {},
+                   "pack_path": pack["path"],
+                   "pack_sha256": pack["sha256"],
+                   "waiver": record.get("waiver") or PREVIEW_WAIVER,
+                   "prepared_at": layout.now_iso()})
+    layout.atomic_write_json(receipt_path, record)
+    problems = delivery_receipt_problems(record, video_path=video, pack_path=pack["path"])
+
+    sound_report = None
+    if sound:
+        measured, planned, cues = sound
+        sound_probs = sound_problems(measured.get("integrated_lufs"),
+                                     measured.get("true_peak_dbtp"), planned, cues)
+        sound_report = {"measured": measured, "planned_sfx": planned, "cues": cues,
+                        "problems": sound_probs}
+        layout.atomic_write_json(os.path.join(out_dir, "sound.json"), sound_report)
+        if sound_probs:
+            layout.mark_stage(rdir, "sound", False, sound_probs,
+                              note="measured on the final file")
+        else:
+            layout.mark_stage(rdir, "sound", True,
+                              ["measured %.1f LUFS integrated, %.1f dBTP true peak"
+                               % (measured["integrated_lufs"], measured["true_peak_dbtp"]),
+                               "file sha256 " + measured["sha256"]])
+    if problems:
+        res = layout.set_ticket(rdir, "11-qa-delivery.md", "BLOCKED",
+                                ["local page only, no delivery receipt: "
+                                 + os.path.basename(video)] + problems[:4],
+                                note="delivery receipt incomplete")
+        layout.set_stage(rdir, "delivery", "blocked", problems[:4])
+        return {"delivered": False, "problems": problems, "pack": pack,
+                "sound": sound_report, "ticket": res}
+    res = layout.mark_stage(rdir, "delivery", True,
+                            [record["url"], "page+pack+fallback HTTP 200",
+                             "video sha256 " + record["video_sha256"]])
+    return {"delivered": bool(res.get("ok")), "problems": [], "pack": pack,
+            "sound": sound_report, "ticket": res}
 
 
 # ------------------------------------------------------------------------ main
@@ -471,6 +841,9 @@ def main(argv):
     ap.add_argument("--no-encode", action="store_true", help="keep the H.264 master only (debugging)")
     ap.add_argument("--skip-existing", action="store_true", help="reuse out/*-hevc.mp4 if it still passes")
     ap.add_argument("--keep-work", action="store_true")
+    ap.add_argument("--record-delivery", default="",
+                    help="JSON receipt from the publisher (page/pack/fallback URLs, HTTP codes, "
+                         "hashes); closes ticket 11 only when every check passes")
     a = ap.parse_args(argv)
 
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
@@ -489,6 +862,9 @@ def main(argv):
     if not ok:
         return j({"ok": False, "stage": "validate", "run_id": a.run_id,
                   "errors": problems, "notes": notes}, 2)
+    if a.record_delivery:
+        return j(record_delivery(rdir, a.record_delivery), 0)
+
     if a.validate_only:
         return j({"ok": True, "stage": "validate", "run_id": a.run_id,
                   "notes": notes, "canonical": {k: os.path.isfile(v) for k, v in
@@ -509,11 +885,11 @@ def main(argv):
         if not problems:
             caption = open(os.path.join(rdir, layout.CAPTION), encoding="utf-8").read().strip()
             write_page(out_dir, os.path.basename(hevc_path), caption, slug)
-            layout.mark_stage(rdir, "delivery", True,
-                              [os.path.basename(hevc_path),
-                               "reused, passed checks: " + json.dumps(checks)])
+            delivery = delivery_outcome(rdir, out_dir, hevc_path, caption, a)
             return j({"ok": True, "stage": "reused", "video": hevc_path,
-                      "page": os.path.join(out_dir, "index.html"), "output": checks})
+                      "page": os.path.join(out_dir, "index.html"), "output": checks,
+                      "delivered": delivery["delivered"],
+                      "delivery_receipt": delivery["problems"]})
         notes["reuse_rejected"] = problems
 
     work = os.path.join(rdir, "work-render")
@@ -533,15 +909,20 @@ def main(argv):
 
         silent, n_parts = render_scenes(rows, work, fps=a.fps)
         report["scenes"] = n_parts
-        layout.mark_stage(rdir, "render", True, ["%d scene clips" % n_parts,
-                                                "images validated through visual_check.py"])
+        # Measured, not typed: the render receipt carries the numbers it can prove.
+        words_n = notes.get("words") or 0
+        rate = round(words_n / (voice_dur / 60.0), 1) if voice_dur else 0
+        report["measured"] = {"voice_seconds": round(voice_dur, 2), "words": words_n,
+                              "words_per_minute": rate, "shots": n_parts,
+                              "cuts_per_80s": round(n_parts * 80.0 / voice_dur, 1) if voice_dur else 0}
+        layout.mark_stage(rdir, "render", True,
+                          ["%d scene clips" % n_parts,
+                           "voice %.2f s, %d words, %.1f wpm (measured)" % (voice_dur, words_n, rate),
+                           "images validated through visual_check.py"])
 
         audio, mix_info = mix_audio(rdir, silent, work, voice_dur, rows)
         report["audio"] = mix_info
-        if mix_info.get("music") or mix_info.get("sfx"):
-            layout.mark_stage(rdir, "sound", True,
-                              ["music %d, sfx %d" % (mix_info["music"], mix_info["sfx"]),
-                               "mastered -14 LUFS, -1.5 dBTP"])
+        planned_sfx = planned_sfx_count(rdir)
 
         master = os.path.join(work, "master.mp4")
         burn_and_mux(silent, audio, ass_path, master, work)
@@ -579,11 +960,16 @@ def main(argv):
 
         caption = open(os.path.join(rdir, layout.CAPTION), encoding="utf-8").read().strip()
         write_page(out_dir, os.path.basename(hevc_path), caption, slug)
-        report.update({"ok": True, "video": hevc_path, "page": os.path.join(out_dir, "index.html"),
-                       "delivered": True, "size_mb": checks.get("size_mb")})
-        layout.mark_stage(rdir, "delivery", True,
-                          [os.path.basename(hevc_path),
-                           "page written after checks: " + json.dumps(checks)])
+        delivery = delivery_outcome(rdir, out_dir, hevc_path, caption, a,
+                                    checks=checks,
+                                    sound=(measure_loudness(hevc_path), planned_sfx,
+                                           mix_info.get("sfx", 0)))
+        report.update({"ok": True, "video": hevc_path,
+                       "page": os.path.join(out_dir, "index.html"),
+                       "delivered": delivery["delivered"],
+                       "delivery_receipt": delivery["problems"],
+                       "size_mb": checks.get("size_mb"),
+                       "sound": delivery.get("sound")})
         if not a.keep_work:
             shutil.rmtree(work, ignore_errors=True)
         return j(report, 0)

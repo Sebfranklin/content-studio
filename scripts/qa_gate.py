@@ -208,6 +208,395 @@ def draft_signature(path_or_obj):
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+# ---------------------------------------------- spoken body, lineage and numbers
+# One definition of "the words that were voiced", shared by qa_gate, studio and
+# render_video. Before this, QA hashed 04_draft.json while the voice spoke an edited
+# 04_script.md, and nothing compared the burned captions with the script (e541 §D4-D5).
+
+SCRIPT = "04_script.md"
+TTS = "07_tts.txt"
+VOICE = "audio/vo-final.mp3"
+STT = "audio/stt-words.json"
+QA = "05_qa.json"
+_SCRIPT_META = re.compile(r"^(?:run|hook|chosen angle|track|slot|format|voice|model)\s*:", re.I)
+
+
+_SPOKEN_HEADING = re.compile(r"\b(spoken|script|voice\s?over|vo)\b", re.I)
+
+
+def spoken_text(markdown):
+    """The spoken body of a script/markdown file: the section that is read aloud.
+
+    Headings, metadata lines and comments are dropped; so are sections that are not
+    voiced at all (sources, caveats), because a URL's digits are not spoken words.
+    Falls back to the whole document when no section header names a spoken script.
+    Whitespace-normalised, so a reflow never looks like a content change."""
+    lines = str(markdown or "").splitlines()
+    has_spoken_section = any(ln.lstrip().startswith("#") and _SPOKEN_HEADING.search(ln)
+                             for ln in lines)
+    in_spoken, kept = not has_spoken_section, []
+    for line in lines:
+        s = line.strip()
+        if s.startswith("#"):
+            in_spoken = bool(_SPOKEN_HEADING.search(s))
+            continue
+        if not in_spoken or not s or s.startswith("<!--") or s.startswith(">"):
+            continue
+        if _SCRIPT_META.match(s):
+            continue
+        kept.append(s)
+    return " ".join(" ".join(kept).split())
+
+
+def body_hash(text):
+    """Stable sha256 over the normalised spoken body."""
+    import hashlib
+    return hashlib.sha256(" ".join(str(text or "").split()).encode("utf-8")).hexdigest()
+
+
+def spoken_body(draft):
+    """The voice's words, straight from the draft object (short_video: `script`)."""
+    if not isinstance(draft, dict):
+        return ""
+    if draft.get("script"):
+        return spoken_text(draft["script"])
+    return " ".join(" ".join(units(draft)).split())
+
+
+def script_body(rdir):
+    p = os.path.join(rdir, SCRIPT)
+    if not os.path.isfile(p):
+        return ""
+    return spoken_text(open(p, encoding="utf-8").read())
+
+
+def tts_body(rdir):
+    p = os.path.join(rdir, TTS)
+    if not os.path.isfile(p):
+        return ""
+    return spoken_text(open(p, encoding="utf-8").read())
+
+
+def file_hash(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def lineage(rdir):
+    """Every hash a downstream approval depends on, read off the files themselves."""
+    from datetime import datetime, timezone
+    out = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    out["script"] = body_hash(script_body(rdir)) if os.path.isfile(
+        os.path.join(rdir, SCRIPT)) else ""
+    out["tts"] = body_hash(tts_body(rdir)) if os.path.isfile(
+        os.path.join(rdir, TTS)) else ""
+    out["draft"] = draft_signature(os.path.join(rdir, "04_draft.json")) if os.path.isfile(
+        os.path.join(rdir, "04_draft.json")) else ""
+    p = os.path.join(rdir, VOICE)
+    out["voice"] = file_hash(p) if os.path.isfile(p) else ""
+    # The transcript is hashed by its words, not its bytes: the canonical normaliser
+    # rewrites the file's formatting and that is not a change of what was said.
+    out["stt"] = body_hash(_words_text(rdir))
+    return out
+
+
+def _words_text(rdir):
+    doc = json.load(open(os.path.join(rdir, STT), encoding="utf-8")) if os.path.isfile(
+        os.path.join(rdir, STT)) else None
+    if doc is None:
+        return ""
+    rows = doc.get("words") if isinstance(doc, dict) else doc
+    if not isinstance(rows, list):
+        return ""
+    return " ".join(str(r.get("text") or r.get("word") or "") for r in rows if isinstance(r, dict))
+
+
+def record_lineage(rdir):
+    """Persist the current script/TTS/voice/STT hashes into 05_qa.json.
+
+    Called when the script is approved. Editing the script afterwards leaves this
+    record stale on purpose: the approval was for those words."""
+    cur = lineage(rdir)
+    if not (cur["script"] or cur["tts"] or cur["draft"]):
+        return {"ok": False, "error": "nothing to record: no 04_script.md, 07_tts.txt or 04_draft.json"}
+    qa_path = os.path.join(rdir, QA)
+    qa = {}
+    if os.path.isfile(qa_path):
+        try:
+            qa = json.load(open(qa_path, encoding="utf-8")) or {}
+        except Exception:
+            qa = {}
+    qa["lineage"] = cur
+    write_json(qa_path, qa)
+    return {"ok": True, "lineage": cur}
+
+
+def lineage_problems(rdir):
+    """(problems, notes): does the approved lineage still describe these files?"""
+    problems, notes = [], {}
+    has_script = os.path.isfile(os.path.join(rdir, SCRIPT))
+    qa_path = os.path.join(rdir, QA)
+    if not has_script and not os.path.isfile(qa_path):
+        notes["lineage"] = "not recorded (no 04_script.md and no 05_qa.json)"
+        return problems, notes
+    cur = lineage(rdir)
+    notes["script_sha256"] = cur["script"]
+    notes["tts_sha256"] = cur["tts"]
+    qa = {}
+    if os.path.isfile(qa_path):
+        try:
+            qa = json.load(open(qa_path, encoding="utf-8")) or {}
+        except Exception:
+            qa = {}
+    else:
+        problems.append("no 05_qa.json: the spoken script has no recorded approval (lineage missing)")
+        return problems, notes
+    rec = qa.get("lineage") or {}
+    if not isinstance(rec, dict) or not rec:
+        problems.append("05_qa.json holds no script/TTS/voice/STT lineage record")
+        return problems, notes
+    for key, label in (("script", "04_script.md"), ("tts", "07_tts.txt"),
+                       ("voice", "audio/vo-final.mp3"), ("stt", "audio/stt-words.json")):
+        if rec.get(key) and cur.get(key) and rec[key] != cur[key]:
+            problems.append("%s changed since QA: the approval was for the hashed body" % label)
+    return problems, notes
+
+
+# --- numbers: the script, the transcript, and the one-way comparison ------------
+_UNITS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+          "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+          "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+          "eighteen": 18, "nineteen": 19}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+         "seventy": 70, "eighty": 80, "ninety": 90}
+_SCALES = {"hundred": 100, "thousand": 1000, "million": 1000000, "billion": 1000000000}
+
+
+def _word_number(tokens):
+    """'twenty seventy five' is not English; 'two thousand and seventy five' is 2075."""
+    total, current = 0, 0
+    seen = False
+    for t in tokens:
+        if t == "and":
+            continue
+        if t in _UNITS:
+            current += _UNITS[t]
+            seen = True
+        elif t in _TENS:
+            current += _TENS[t]
+            seen = True
+        elif t in _SCALES:
+            scale = _SCALES[t]
+            if scale >= 1000:
+                total += (current or 1) * scale
+                current = 0
+            else:
+                current = (current or 1) * scale
+            seen = True
+        else:
+            return None
+    return (total + current) if seen else None
+
+
+def number_tokens(text):
+    """Every number a reader sees, as canonical digit strings.
+
+    '2,075' -> '2075'; 'two thousand and seventy five' -> '2075'. Magnitudes are
+    folded in ('2 million' -> '2000000') so the comparison is about the figure, not
+    the spelling."""
+    text = str(text or "")
+    out = []
+    for m in re.finditer(r"\d+(?:[.,]\d{3})*(?:\.\d+)?", text):
+        tok = m.group(0).replace(",", "")
+        tail = text[m.end():m.end() + 20].lstrip().lower()
+        mult = 1
+        for word, factor in (("million", 10 ** 6), ("billion", 10 ** 9), ("thousand", 1000)):
+            if tail.startswith(word):
+                mult = factor
+                break
+        try:
+            val = float(tok) * mult
+            out.append(str(int(val)) if val == int(val) else ("%g" % val))
+        except ValueError:
+            continue
+    toks = [(m.start(), m.group(0).lower()) for m in re.finditer(r"[A-Za-z]+", text)]
+    i = 0
+    while i < len(toks):
+        if toks[i][1] in _UNITS or toks[i][1] in _TENS or toks[i][1] in _SCALES:
+            run = [toks[i][1]]
+            j = i + 1
+            while j < len(toks) and (toks[j][1] in _UNITS or toks[j][1] in _TENS
+                                     or toks[j][1] in _SCALES or toks[j][1] == "and"):
+                # adjacent only: nothing but spaces, hyphens or "and" between them
+                gap = text[toks[j - 1][0] + len(toks[j - 1][1]):toks[j][0]]
+                if not re.fullmatch(r"[\s-]*(?:and[\s-]+)?", gap, re.I):
+                    break
+                run.append(toks[j][1])
+                j += 1
+            val = _word_number(run)
+            if val is not None:
+                out.append(str(val))
+                i = j
+                continue
+        i += 1
+    return out
+
+
+def numeric_gate(script_text, words):
+    """(problems, notes): every number in the script must be a number in the transcript.
+
+    A comma is formatting ('2,075' vs '2075'). 275 is not 2075, and no tolerance makes
+    it so. Numbers found only in the transcript are not proof of anything on their own
+    and are recorded for review instead of failing the run."""
+    wtext = " ".join(str(w.get("text", "")) for w in (words or []))
+    a, b = number_tokens(script_text), number_tokens(wtext)
+    sa, sb = set(a), set(b)
+    problems, notes = [], {}
+    missing = sorted(sa - sb)
+    extra = sorted(sb - sa)
+    if missing:
+        problems.append("number(s) in the script never spoken in the STT word list: "
+                        "script %s; stt %s" % (", ".join(missing[:6]),
+                                               ", ".join(extra[:6]) or "none"))
+    notes["script_numbers"] = len(a)
+    notes["stt_numbers"] = len(b)
+    return problems, notes
+
+
+def token_diffs(script_text, words, limit=6):
+    """Non-numeric word differences, reported for a human, never auto-failed."""
+    import difflib
+    a = re.findall(r"[a-z0-9']+", str(script_text).lower())
+    b = [re.findall(r"[a-z0-9']+", str(w.get("text", "")).lower()) for w in (words or [])]
+    b = [x[0] for x in b if x]
+    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    out = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        out.append("%s: script %r -> stt %r" % (tag, " ".join(a[i1:i2]), " ".join(b[j1:j2])))
+        if len(out) >= limit:
+            break
+    if out:
+        out.insert(0, "Word token differences (for review, not auto-failed): %d" % len(out))
+    return out
+
+
+# ------------------------------------------------------- critic records (task 6)
+# 05_critic.md on e541 was 744 bytes, ended mid-sentence, carried four scores and no
+# verdict, and the script exited 0. A truncated critique cannot close a draft.
+CRITIC_FILE = "05_critic.md"
+FACTCHECK_FILE = "04_factcheck.json"
+CRITIC_SCORES = ("hook", "curiosity", "tension", "rhythm", "payoff", "loop", "voice")
+
+
+def parse_critic(text):
+    """Scores, verdict and every reason a critic reply is incomplete."""
+    text = str(text or "")
+    scores = {}
+    for m in re.finditer(r"(?im)\b(hook|curiosity|tension|rhythm|payoff|loop|voice)\b"
+                         r"\s*[:\-]?\s*\**\s*(\d+(?:\.\d+)?)\s*/\s*10", text):
+        scores[m.group(1).lower()] = float(m.group(2))
+    m = re.search(r"(?im)^\s*VERDICT:\s*(PASS|FAIL)\b", text)
+    verdict = m.group(1).upper() if m else ""
+    problems = []
+    missing = [s for s in CRITIC_SCORES if s not in scores]
+    if missing:
+        problems.append("critic reply is missing score(s): " + ", ".join(missing))
+    if not verdict:
+        problems.append("critic reply has no 'VERDICT: PASS|FAIL' line (truncated?)")
+    return {"ok": not problems, "scores": scores, "verdict": verdict, "problems": problems}
+
+
+def record_critic(rdir, text, reviewer, rewrite=False):
+    """Persist a critic reply only if it is complete, explicit and PASS, bound to the
+    script hash it reviewed. A FAIL is a request for a rewrite, not a record."""
+    parsed = parse_critic(text)
+    if not parsed["ok"]:
+        return {"ok": False, "error": "; ".join(parsed["problems"]),
+                "scores": parsed["scores"]}
+    if parsed["verdict"] != "PASS":
+        return {"ok": False, "error": "critic verdict is FAIL: rewrite the script and get "
+                                      "a new PASS before the draft can close"}
+    body = script_body(rdir)
+    if not body:
+        return {"ok": False, "error": "no 04_script.md to bind the critic record to"}
+    head = "# 05_critic.md\n\n"
+    record = (head + str(text).strip()
+              + "\n\n## Record\n- Reviewer: %s\n- Script hash: %s\n- Recorded: %s\n"
+              % (reviewer, body_hash(body), lineage(rdir)["at"]))
+    if rewrite:
+        record += "- Rewrite note: %s\n" % str(rewrite)[:200]
+    write_json(os.path.join(rdir, "05_critic.parse.json"), parsed)
+    with open(os.path.join(rdir, CRITIC_FILE), "w", encoding="utf-8") as f:
+        f.write(record)
+    return {"ok": True, "scores": parsed["scores"], "verdict": "PASS"}
+
+
+def record_factcheck(rdir, claims, reviewer):
+    """A source-linked fact-check record for ticket 04, biblical claims included."""
+    rows = []
+    for c in claims or []:
+        if not isinstance(c, dict):
+            return {"ok": False, "error": "each claim must be an object"}
+        url = str(c.get("source_url") or "").strip()
+        if not url.startswith("http"):
+            return {"ok": False, "error": "claim %r has no opened source URL" % str(c.get("claim"))[:60]}
+        rows.append({"claim": str(c.get("claim") or ""), "source_url": url,
+                     "kind": str(c.get("kind") or "fact")})
+    if not rows:
+        return {"ok": False, "error": "no claims: a fact-check with nothing checked is not a record"}
+    write_json(os.path.join(rdir, FACTCHECK_FILE),
+               {"reviewer": reviewer, "verdict": "PASS", "claims": rows,
+                "script_hash": body_hash(script_body(rdir)), "at": lineage(rdir)["at"]})
+    return {"ok": True, "claims": len(rows)}
+
+
+def review_problems(rdir):
+    """Every reason the draft/engagement approval is not really recorded."""
+    problems = []
+    critic_path = os.path.join(rdir, CRITIC_FILE)
+    if not os.path.isfile(critic_path):
+        problems.append("critic record missing: no %s with a parsed verdict" % CRITIC_FILE)
+    else:
+        text = open(critic_path, encoding="utf-8").read()
+        parsed = parse_critic(text)
+        problems.extend(parsed["problems"])
+        if parsed["verdict"] == "FAIL":
+            problems.append("critic verdict is FAIL: the draft was never rewritten into a PASS")
+        m = re.search(r"(?m)^- Script hash:\s*([0-9a-f]{64})", text)
+        current = body_hash(script_body(rdir))
+        if not m:
+            problems.append("critic record is not bound to a script hash (stale-risk)")
+        elif current and m.group(1) != current:
+            problems.append("critic record is stale: it reviewed a different 04_script.md "
+                            "(stale hash)")
+        if not re.search(r"(?m)^- Reviewer:\s*\S+", text):
+            problems.append("critic record has no reviewer id")
+    fc_path = os.path.join(rdir, FACTCHECK_FILE)
+    if not os.path.isfile(fc_path):
+        problems.append("fact-check record missing: ticket 04 needs a source-linked "
+                        "fact-check reviewer record (04_factcheck.json)")
+    else:
+        try:
+            fc = json.load(open(fc_path, encoding="utf-8")) or {}
+        except Exception:
+            fc = {}
+        if fc.get("verdict") != "PASS" or not fc.get("reviewer"):
+            problems.append("fact-check record has no reviewer PASS")
+        if not (fc.get("claims") and all(str(c.get("source_url", "")).startswith("http")
+                                         for c in fc["claims"])):
+            problems.append("fact-check record has no source-linked claims")
+        if fc.get("script_hash") and body_hash(script_body(rdir)) and \
+                fc["script_hash"] != body_hash(script_body(rdir)):
+            problems.append("fact-check record is stale for the current 04_script.md")
+    return problems
+
+
 def write_json(p, d):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8") as f:
