@@ -4,15 +4,12 @@
 Usage:
   flow_receipt.py --run-id RUN_ID --model nano-banana-2.1 [--reference assets/personal/stickman-ref.png]
 
-Why: flow_download_zip.mjs writes scenes/scenes.json and flow-project.json, which carry
-the project and the file names but no dimensions, hashes or generation record. The render
-gate needs a receipt bound to THIS run, its project, its reference and the bytes that
-landed, so this reads the downloader's own artifacts and the files on disk and writes
-flow-receipt.json.
+The Google Flow skill records the project, generation, reference, download and landed
+scene evidence from the Flow UI route. This script checks those records against the files
+on disk and writes flow-receipt.json; it does not operate the browser or download images.
 
-It invents nothing. The model is an ASSERTION compared against what the downloader
-recorded in scenes.json.generation; if the downloader records no model, this refuses and
-that refusal is the honest blocker (the installed downloader does not emit one yet).
+It invents nothing. The model is an ASSERTION compared against the captured generation
+record; if that evidence does not name the model, this refuses and leaves the run blocked.
 
 Exit codes: 0 receipt written, 2 refused (nothing written), 3 bad arguments.
 """
@@ -30,7 +27,7 @@ import run_layout  # noqa: E402
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description="write flow-receipt.json from the downloader artifacts")
+    ap = argparse.ArgumentParser(description="write flow-receipt.json from captured Flow evidence")
     ap.add_argument("--run-id", required=True)
     ap.add_argument("--model", default="",
                     help="assert the model used; must match scenes.json.generation.model "
