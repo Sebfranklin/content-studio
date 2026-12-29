@@ -366,6 +366,8 @@ def _evidence_is_linked(rdir: str, line: str) -> bool:
     """An evidence line is a link when it names a real file, or a live-looking URL."""
     if re.search(r"https://\S+\.\S+", str(line)):
         return True
+    if re.search(r"\b[0-9a-f]{64}\b", str(line)):
+        return True   # a content hash names the bytes the evidence is about
     for raw in re.split(r"[\s,;()\[\]]+", str(line)):
         tok = raw.strip("`'\".")
         if not tok or tok in ("/", "./", "../", "~") or ("." not in tok and "/" not in tok):
@@ -614,6 +616,24 @@ def repair_stage(rdir: str) -> dict:
     return {"ok": True, "action": "reconciled", "stage": stage, "status": final}
 
 
+def board_evidence(rdir: str) -> dict:
+    """The board's two recorded events, read from its evidence entries only.
+
+    Searching the whole ticket found the template's own instructions, which is how a
+    board with no review at all passed both checks."""
+    p = ticket_path(rdir, "12-critic-review.md")
+    if not os.path.isfile(p):
+        return {"prepared": "", "final": "", "text": ""}
+    text = open(p, encoding="utf-8").read()
+    t = parse_ticket(text)
+    # Only the evidence block counts: the template's instructions are not evidence.
+    prepared = next((e for e in t["evidence"]
+                     if re.search(r"(?i)\bprepared review\b", e)), "")
+    final = next((e for e in t["evidence"]
+                  if re.search(r"(?i)\bfinal delivery\b", e)), "")
+    return {"prepared": prepared, "final": final, "text": text}
+
+
 def pre_publish_problems(rdir: str) -> list:
     """Before publishing: tickets 00-10 are finished and 12 has reviewed the prepared
     local artifacts. Ticket 11 is deliberately NOT in this list: it can only close
@@ -622,10 +642,9 @@ def pre_publish_problems(rdir: str) -> list:
     The board records the prepared review in its evidence; the final confirmation is a
     second line written after publication (post_publish_problems)."""
     problems = ticket_problems(rdir, TICKETS[:11] + ["12-critic-review.md"])
-    q = ticket_path(rdir, "12-critic-review.md")
-    if os.path.isfile(q) and "prepared review" not in open(q, encoding="utf-8").read().lower():
-        problems.append("ticket 12-critic-review.md records no prepared review of the local "
-                        "artifacts (evidence must start 'prepared review:')")
+    if not board_evidence(rdir)["prepared"]:
+        problems.append("ticket 12-critic-review.md records no prepared-review evidence "
+                        "entry (a line starting 'prepared review:')")
     return problems
 
 
@@ -640,9 +659,9 @@ def post_publish_problems(rdir: str) -> list:
             problems.append("ticket 11-qa-delivery.md carries no https delivery URL")
         if not re.search(r"\b200\b", text):
             problems.append("ticket 11-qa-delivery.md records no HTTP 200 check")
-    q = ticket_path(rdir, "12-critic-review.md")
-    if os.path.isfile(q) and "final delivery" not in open(q, encoding="utf-8").read().lower():
-        problems.append("ticket 12-critic-review.md has no final delivery confirmation")
+    if not board_evidence(rdir)["final"]:
+        problems.append("ticket 12-critic-review.md has no final-delivery evidence entry "
+                        "(a line starting 'final delivery:')")
     return problems
 
 
@@ -701,9 +720,8 @@ def delivered(rdir: str) -> bool:
         return False
     # ... and the board must have recorded the final confirmation, not just a prepared
     # review of the local files.
-    q = ticket_path(rdir, "12-critic-review.md")
-    board = open(q, encoding="utf-8").read() if os.path.isfile(q) else ""
-    return parse_ticket(board)["status"] == "DONE" and "final delivery" in board.lower()
+    return parse_ticket(board_evidence(rdir)["text"])["status"] == "DONE" \
+        and bool(board_evidence(rdir)["final"])
 
 
 def in_progress(track: str, max_age_hours: float = 12.0, runs_dir: str | None = None):
@@ -811,7 +829,7 @@ def main(argv):
     if a.cmd == "resume":
         print(json.dumps({"track": a.track, "in_progress": in_progress(a.track)}, indent=1))
         return 0
-    res = set_ticket(rdir, a.name, a.status, a.evidence)
+    res = transition_ticket(rdir, a.name, a.status, a.evidence)
     print(json.dumps(res, indent=1))
     return 0 if res.get("ok") else 2
 

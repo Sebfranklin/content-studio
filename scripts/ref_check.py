@@ -135,9 +135,22 @@ def aggregate_receipt(rdir, model=None, reference=None):
     ref = doc.get("reference_upload") if isinstance(doc.get("reference_upload"), dict) else {}
     ref_path = str(ref.get("path") or "")
     ref_sha = str(ref.get("sha256") or "")
+    wanted = requested_reference(rdir)
     if ref.get("ok") and not (ref_path and re.fullmatch(r"[0-9a-f]{64}", ref_sha)):
         problems.append("reference is marked attached without a path and sha256: uploaded "
                         "is not attached, and an attachment needs an identity")
+    if wanted and not ref.get("ok"):
+        problems.append("the brief requests a reference but none is recorded as attached")
+    if wanted and ref.get("ok"):
+        if not ref_path or os.path.realpath(ref_path) != os.path.realpath(wanted):
+            problems.append("attached reference %r is not the one the brief requests (%r)"
+                            % (ref_path, wanted))
+        elif ref_sha != _sha256(wanted):
+            problems.append("attached reference hash does not match the requested file")
+    zip_sha = str(doc.get("zip_sha256") or "")
+    if str(doc.get("source") or "") != "flow-url" and not re.fullmatch(r"[0-9a-f]{64}", zip_sha):
+        problems.append("the downloader records no zip hash: the fetched source cannot be "
+                        "identified")
     rows, missing = [], []
     for r in doc.get("scenes") or []:
         if not isinstance(r, dict):
@@ -149,7 +162,8 @@ def aggregate_receipt(rdir, model=None, reference=None):
             continue
         w, h = _probe_size(path)
         rows.append({"scene": r.get("scene"), "file": rel, "sha256": _sha256(path),
-                     "width": w, "height": h, "flow_src": r.get("flow_src") or ""})
+                     "width": w, "height": h, "flow_src": r.get("flow_src") or "",
+                     "flow_filename": r.get("flow_filename") or ""})
     if missing:
         problems.append("scenes.json names file(s) that are not on disk: " + ", ".join(missing[:4]))
     if not rows:
@@ -160,6 +174,7 @@ def aggregate_receipt(rdir, model=None, reference=None):
                "model": recorded_model, "generation": generation,
                "project_id": project_url, "project_url": project_url,
                "download": {"ok": True, "zip_bytes": int(doc.get("zip_bytes") or 0),
+                            "zip_sha256": str(doc.get("zip_sha256") or ""),
                             "scenes_json_sha256": scenes_digest(rdir)},
                "reference_upload": {"ok": bool(ref.get("ok")), "path": ref_path,
                                     "sha256": ref_sha},
@@ -210,6 +225,22 @@ def record_meaning_check(rdir, verdict, reviewer, note=""):
     return {"ok": True, **d}
 
 
+def requested_reference(rdir, brief=None):
+    """The reference file the brief names, resolved to a path that exists."""
+    brief = brief if isinstance(brief, dict) else _read(os.path.join(rdir, "brief.json"), {})
+    cand = str((brief or {}).get("reference") or "").strip()
+    if not cand:
+        text = " ".join(str((brief or {}).get(k) or "") for k in ("visual", "style", "idea"))
+        m = re.search(r"([\w./-]+\.(?:png|jpe?g|webp))", text, re.I)
+        cand = m.group(1) if m else ""
+    if not cand:
+        return ""
+    for path in (cand, os.path.join(rdir, cand), os.path.join(os.path.expanduser("~"), cand)):
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
 def run_provenance_problems(rdir, brief=None):
     """Every reason the picture provenance cannot be reproduced from the record."""
     brief = brief if isinstance(brief, dict) else _read(os.path.join(rdir, "brief.json"), {})
@@ -240,19 +271,43 @@ def run_provenance_problems(rdir, brief=None):
             problems.append("receipt is not bound to the current scenes.json (digest mismatch)")
         generation = receipt.get("generation") if isinstance(
             receipt.get("generation"), dict) else {}
-        if not str(generation.get("model") or ""):
+        gen_model = str(generation.get("model") or "")
+        if not gen_model:
             problems.append("receipt records no generation model: provenance cannot be "
                             "proven from the downloader's own record")
+        elif gen_model != str(receipt.get("model") or ""):
+            problems.append("receipt model %r disagrees with the recorded generation %r"
+                            % (receipt.get("model"), gen_model))
         if not str(generation.get("recorded_by") or "").strip():
             problems.append("receipt does not say which producer recorded the generation")
+        # Project identity: the receipt, the scenes record and the project record must agree.
+        project_doc = _read(os.path.join(rdir, PROJECT), {}) or {}
+        scenes_project = str((_read(os.path.join(rdir, SCENES), {}) or {}).get("project_url") or "")
+        rec_project = str(receipt.get("project_id") or "")
+        if not rec_project:
+            problems.append("receipt names no Flow project")
+        elif scenes_project and rec_project != scenes_project:
+            problems.append("receipt project does not match the scenes record's project")
+        elif project_doc.get("project_url") and rec_project != str(project_doc["project_url"]):
+            problems.append("receipt project does not match flow-project.json")
         up = receipt.get("reference_upload") or {}
+        bound_ref = requested_reference(rdir, brief)
+        if wants_ref and not bound_ref:
+            problems.append("the brief names a reference but no such file exists to bind")
         if wants_ref:
+            wanted = bound_ref
             if not up.get("ok"):
                 problems.append("reference image is not recorded as attached")
             if not (up.get("path") and re.fullmatch(r"[0-9a-f]{64}", str(up.get("sha256") or ""))):
                 problems.append("reference attachment records no path/sha256 identity")
-            elif os.path.isfile(str(up["path"])) and _sha256(up["path"]) != up["sha256"]:
-                problems.append("reference attachment hash does not match the reference file")
+            elif wanted:
+                up_path = str(up.get("path") or "")
+                if os.path.realpath(up_path) != os.path.realpath(wanted):
+                    problems.append("reference attached is not the reference the brief asked "
+                                    "for (%s vs %s)" % (os.path.basename(up_path),
+                                                        os.path.basename(wanted)))
+                elif _sha256(wanted) != up["sha256"]:
+                    problems.append("reference attachment hash does not match the requested file")
             elif not os.path.isfile(str(up["path"])):
                 problems.append("reference attachment path does not exist: " + str(up["path"]))
     if str(receipt.get("model") or "") not in APPROVED_MODELS:
@@ -277,13 +332,15 @@ def run_provenance_problems(rdir, brief=None):
             if not row.get("height"):
                 problems.append("scene %s recorded no height" % n)
         src = str(r.get("flow_src") or (row or {}).get("flow_src") or "")
-        if src and "=s0" not in src:
-            problems.append("scene %s URL is not the full-size =s0 fetch" % n)
-    if str(receipt.get("source") or "") == "flow-url" and \
-            not any("=s0" in str(r.get("flow_src") or "") for r in rows_in):
-        problems.append("flow-url receipt records no full-size =s0 URL for any scene")
-    if any(isinstance(r, dict) and r.get("flow_src") for r in rows_in):
-        pass  # per-scene =s0 already checked above
+        zip_sha = str((receipt.get("download") or {}).get("zip_sha256") or "")
+        if str(receipt.get("source") or "") == "flow-url":
+            if not src or "=s0" not in src:
+                problems.append("scene %s URL is not the full-size =s0 fetch" % n)
+        elif not re.fullmatch(r"[0-9a-f]{64}", zip_sha):
+            problems.append("scene %s has no exact fetched source: the receipt records no "
+                            "download zip hash" % n)
+        elif not str(r.get("flow_filename") or "").strip():
+            problems.append("scene %s records no archive member name for the zip it came from" % n)
     problems.extend(meaning_check_problems(rdir, brief))
     return problems
 

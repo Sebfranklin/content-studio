@@ -663,15 +663,8 @@ def record_factcheck(rdir, claims, reviewer):
     for ref in scripture_refs(body):
         if not any(_norm_claim(ref) in h for h in have):
             problems.append("scripture reference %r is not covered by a fact-check row" % ref)
-    # Every number the audience hears needs a row that names it: a claim about "the
-    # hook" does not check 2,075 or 11 percent (§D3, R7).
-    covered_nums = set()
-    for r in rows:
-        covered_nums.update(number_tokens(r["claim"]))
-    unchecked = [n for n in number_tokens(body) if n not in covered_nums]
-    if unchecked:
-        problems.append("number(s) in the script have no fact-check row: "
-                        + ", ".join(sorted(set(unchecked))[:6]))
+    # Per assertion, not per value: a row for one "11" is not a check of another (§D3).
+    problems.extend(coverage_problems(body, rows))
     # An "opened" source is evidenced by what the reviewer read, not by a URL shape.
     for r in claims or []:
         quote = str((r or {}).get("source_quote") or (r or {}).get("quoted_snippet") or "")
@@ -687,6 +680,58 @@ def record_factcheck(rdir, claims, reviewer):
                {"reviewer": reviewer, "verdict": "PASS", "claims": rows,
                 "script_hash": body_hash(body), "at": lineage(rdir)["at"]})
     return {"ok": True, "claims": len(rows)}
+
+
+_PAST_TENSE = re.compile(r"\b[a-z]{3,}ed\b")
+_SENTENCE_OPENERS = set("""the a an this that these those it its they them their we our you your i he she
+his her there here another other some many most each every nobody someone everyone people
+then so and but or because when while after before since now today however although""".split())
+
+
+def assertions(text):
+    """The script's factual assertions: the units a reviewer must actually check.
+
+    A number value is not an assertion: the same `11` can appear in two unrelated
+    sentences and one row would "cover" both. Each sentence carrying a number, a year,
+    a scripture reference, or a past-tense claim about a named thing is its own unit."""
+    out = []
+    for sentence in re.split(r"(?<=[.!?])\s+", str(text or "")):
+        s = sentence.strip()
+        if not s:
+            continue
+        nums = number_tokens(s)
+        refs = scripture_refs(s)
+        years = re.findall(r"\b(?:1[0-9]{3}|20[0-9]{2})\b", s)
+        words = re.findall(r"[A-Za-z']+", s)
+        mid_caps = [w for w in words[1:] if w[:1].isupper() and len(w) > 2]
+        first = words[0] if words else ""
+        named_subject = (first[:1].isupper() and len(first) > 2
+                         and first.lower() not in _SENTENCE_OPENERS)
+        historical = bool(_PAST_TENSE.search(s)) and (
+            bool(mid_caps) or bool(years) or named_subject)
+        if nums or refs or years or historical:
+            out.append({"text": s, "numbers": nums, "refs": refs})
+    return out
+
+
+def coverage_problems(body, rows):
+    """Every assertion needs a row whose claim is a substring of it and names its numbers."""
+    problems = []
+    claims = [(_norm_claim(r.get("claim")), number_tokens(r.get("claim")))
+              for r in rows if isinstance(r, dict)]
+    for a in assertions(body):
+        hit = [(c, nums) for c, nums in claims if c and c in _norm_claim(a["text"])]
+        if not hit:
+            problems.append("assertion has no fact-check row: %r" % a["text"][:80])
+            continue
+        covered = set()
+        for _c, nums in hit:
+            covered.update(nums)
+        missing = [n for n in a["numbers"] if n not in covered]
+        if missing:
+            problems.append("assertion %r has no row naming %s"
+                            % (a["text"][:60], ", ".join(sorted(set(missing))[:4])))
+    return problems
 
 
 SCRIPTURE_RE = re.compile(
@@ -748,13 +793,7 @@ def review_problems(rdir):
                                   for c in rows):
             problems.append("fact-check record contains a claim that is not in the script")
         if body_now:
-            covered = set()
-            for c in rows:
-                covered.update(number_tokens(c.get("claim")))
-            missing = [n for n in number_tokens(body_now) if n not in covered]
-            if missing:
-                problems.append("fact-check record leaves script number(s) unchecked: "
-                                + ", ".join(sorted(set(missing))[:6]))
+            problems.extend(coverage_problems(body_now, rows))
         for c in rows:
             if len(str(c.get("source_quote") or "").strip()) < 20:
                 problems.append("fact-check claim %r has no quoted source snippet"

@@ -936,6 +936,16 @@ def test_ticket_prerequisites_and_delivery_order():
         _ticket_text("12-critic-review.md", "DONE",
                      evidence="prepared review of local artifacts: brief.json, shots.json"))
     assert rl.pre_publish_problems(rdir) == []
+    # The real production board's own instructions are not evidence: a DONE board that
+    # only repeats the template must still fail the prepared-review check.
+    tpl = "/data/home/skills-repo/skills/content-playbook/tickets/12-critic-review.md"
+    if os.path.isfile(tpl):
+        text = open(tpl).read().replace("Status: OPEN", "Status: DONE", 1)
+        text += ("\n- Critic verdict: PASS (reviewer: test-reviewer)\n"
+                 "\n## Evidence\n- brief.json\n")
+        open(os.path.join(rdir, "tickets", "12-critic-review.md"), "w").write(text)
+        assert any("prepared-review evidence" in p or "prepared review" in p
+                   for p in rl.pre_publish_problems(rdir)), rl.pre_publish_problems(rdir)
     # The board may be marked DONE for the prepared review: that is what makes the
     # honest sequence possible. Without the prepared line it is not a review at all.
     open(os.path.join(rdir, "tickets", "12-critic-review.md"), "w").write(
@@ -1076,15 +1086,18 @@ def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
     """A run laid out exactly as flow_download_zip.mjs leaves it: real files on disk,
     scenes.json with run_id/project/source and the project receipt beside it."""
     rdir = make_run(base, rid)
+    ref_file = os.path.join(rdir, "ref.png")
+    _img(ref_file, size="64x64")
     json.dump({"track": "personal", "slot": "1", "idea": "flow",
-               "visual": "stickman reference, assets/personal/stickman-ref.png"},
+               "visual": "stickman reference", "reference": "ref.png"},
               open(os.path.join(rdir, "brief.json"), "w"))
     os.makedirs(os.path.join(rdir, "scenes"), exist_ok=True)
     _img(os.path.join(rdir, "scenes", "scene-01.jpg"), size="1080x1920")
-    ref_path = "/data/home/content-studio/assets/personal/stickman-ref.png"
-    ref_sha = ref_check._sha256(ref_path) if os.path.isfile(ref_path) else "0" * 64
+    ref_path = ref_file
+    ref_sha = ref_check._sha256(ref_path)
     json.dump({"run_id": rid, "project_url": "https://flow.google.com/project/proj-1",
                "source": source, "count": 1, "zip_bytes": 1234,
+               "zip_sha256": "b" * 64,
                "generation": {"model": model, "recorded_by": "flow_download_zip.mjs"},
                "reference_upload": {"ok": bool(reference), "path": ref_path,
                                     "sha256": ref_sha},
@@ -1096,8 +1109,19 @@ def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
                "zip_bytes": 1234, "scene_count": 1},
               open(os.path.join(rdir, "flow-project.json"), "w"))
     if receipt:
+        brief_path = os.path.join(rdir, "brief.json")
+        brief = json.load(open(brief_path))
+        if not reference:
+            # An uploaded-but-unattached reference: the brief still asks for one, the
+            # downloader records none. The aggregator can then write a receipt that
+            # says so, and the gate must refuse it against the brief.
+            brief.pop("reference", None)
+            json.dump(brief, open(brief_path, "w"))
         res = ref_check.aggregate_receipt(rdir, model)
         assert res["ok"], res
+        if not reference:
+            brief["reference"] = "ref.png"
+            json.dump(brief, open(brief_path, "w"))
         if width != 1080:   # record the smaller size the gate must refuse
             rec = json.load(open(os.path.join(rdir, "flow-receipt.json")))
             rec["scenes"][0]["width"] = width
@@ -1374,6 +1398,119 @@ def _good_receipt(rdir, film, waiver="240p waived by the owner for run-d"):
             "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
+def test_publisher_contract_and_pre_publish_sound():
+    """The adapter speaks here-now's real interface, and sound is settled before upload."""
+    base = _dir("publisher")
+    rdir, film = _delivery_fixture(base)
+    out = os.path.join(rdir, "out")
+    master = os.path.join(base, "master.mp4")
+    open(master, "wb").write(b"h264 bytes")
+    render_video.prepare_delivery(rdir, out, film,
+                                  os.path.join(rdir, "08_caption.md"), fallback=master)
+
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stdout = ("https://sites.herenow.test/run-d\n"
+                  "claim: https://here.now/claim/abc\n"
+                  "expires: 2026-12-30T00:00:00Z\n")
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        seen["argv"] = cmd
+        return Done()
+
+    real_run = render_video.subprocess.run
+    quiet = {"integrated_lufs": -14.1, "true_peak_dbtp": -1.8}
+    try:
+        render_video.subprocess.run = fake_run
+        res = render_video.publish(
+            rdir, out, film, planned_sfx=0, status_fn=lambda _u: 200,
+            measure=lambda p: dict(quiet, sha256=render_video.file_sha256(p)))
+    finally:
+        render_video.subprocess.run = real_run
+    assert res["ok"], res
+    # The installed tool takes the directory as its argument, with no subcommand.
+    assert seen["argv"][1] == render_video.HERE_NOW, seen["argv"]
+    assert seen["argv"][2] == out and "publish" not in seen["argv"], seen["argv"]
+    rec = json.load(open(os.path.join(out, "delivery.json")))
+    assert rec["url"] == "https://sites.herenow.test/run-d", rec
+    assert rec["pack"]["url"].endswith(".zip"), rec
+    assert rec["fallback"]["url"].endswith(".mp4"), rec
+    assert rec["expires_at"].startswith("2026-12-30"), rec
+
+    # A published page whose assets do not answer 200 is a failure, and says where.
+    rdir2, film2 = _delivery_fixture(base, "run-p2")
+    out2 = os.path.join(rdir2, "out")
+    render_video.prepare_delivery(rdir2, out2, film2,
+                                 os.path.join(rdir2, "08_caption.md"), fallback=master)
+    res = render_video.publish(rdir2, out2, film2, planned_sfx=0,
+                               publisher=lambda _o: {"url": "https://sites.herenow.test/p2"},
+                               status_fn=lambda u: 200 if u.endswith("index.html") else 404,
+                               measure=lambda p: dict(quiet,
+                                                      sha256=render_video.file_sha256(p)))
+    assert not res["ok"] and res["url"] == "https://sites.herenow.test/p2", res
+    assert any("200" in e for e in res["errors"]), res
+
+    # Sound is settled BEFORE the publisher is called: an unmet sound plan never uploads.
+    rdir3, film3 = _delivery_fixture(base, "run-p3")
+    out3 = os.path.join(rdir3, "out")
+    open(os.path.join(rdir3, "09_plan.md"), "w").write("Sound: one timed SFX at 00:02.\n")
+    render_video.prepare_delivery(rdir3, out3, film3,
+                                 os.path.join(rdir3, "08_caption.md"), fallback=master)
+    calls = {"n": 0}
+
+    def never(_o):
+        calls["n"] += 1
+        return {"url": "https://sites.herenow.test/never"}
+
+    res = render_video.publish(rdir3, out3, film3, publisher=never,
+                               status_fn=lambda _u: 200,
+                               measure=lambda p: dict(quiet,
+                                                      sha256=render_video.file_sha256(p)))
+    assert not res["ok"] and calls["n"] == 0, res
+    assert any("SFX" in e for e in res["errors"]), res
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def test_publish_cli_exit_follows_the_result():
+    """A failed publication is a non-zero exit from the real command lane."""
+    root = _dir("publish-cli-root")
+    base = os.path.join(root, "runs")
+    os.makedirs(base)
+    rdir, film = _delivery_fixture(base)
+    out = os.path.join(rdir, "out")
+    # The delivery path derives its slug from the brief; without an idea it uses the
+    # last four characters of the run id.
+    shutil.copy2(film, os.path.join(out, "un-d-hevc.mp4"))
+    called = {"publish": 0}
+
+    def fake_publish(*a, **k):
+        called["publish"] += 1
+        return {"ok": False, "errors": ["publisher blocked"]}
+
+    patches = {
+        "validate": lambda _r: (True, [], {"voice_seconds": 1.0}, []),
+        "check_delivery": lambda *a, **k: ({"codec": "hevc"}, []),
+        "publish": fake_publish,
+    }
+    saved = {k: getattr(render_video, k) for k in patches}
+    saved_root = render_video.ROOT
+    try:
+        for k, fn in patches.items():
+            setattr(render_video, k, fn)
+        render_video.ROOT = root
+        rc = render_video.main(["run-d", "--skip-existing", "--publish"])
+    finally:
+        for k, fn in saved.items():
+            setattr(render_video, k, fn)
+        render_video.ROOT = saved_root
+    assert rc == 2, rc
+    assert called["publish"] == 1, called
+    shutil.rmtree(base, ignore_errors=True)
+
+
 def test_remote_delivery_gate():
     base = _dir("delivery-pack")
     rdir, film = _delivery_fixture(base)
@@ -1517,8 +1654,10 @@ def test_delivery_requires_assets_and_prerequisites():
     # and records the receipt in one command — no manually supplied JSON.
     rdir5, film5 = _delivery_fixture(base, "run-d5")
     out5 = os.path.join(rdir5, "out")
+    master5 = os.path.join(base, "master5.mp4")
+    open(master5, "wb").write(b"h264 master bytes")
     render_video.prepare_delivery(rdir5, out5, film5,
-                                  os.path.join(rdir5, "08_caption.md"))
+                                  os.path.join(rdir5, "08_caption.md"), fallback=master5)
 
     def publisher(_out):
         pack = render_video.write_pack(rdir5, out5, film5,
@@ -1531,8 +1670,11 @@ def test_delivery_requires_assets_and_prerequisites():
                 "fallback": "https://preview.example.test/run-d5/fallback.mp4",
                 "pack_path": pack}
 
-    res = render_video.publish(rdir5, out5, film5, publisher=publisher,
-                               status_fn=lambda _u: 200)
+    quiet = {"integrated_lufs": -14.1, "true_peak_dbtp": -1.8, "measured_at":
+             "2026-12-29T07:00:00+00:00"}
+    res = render_video.publish(
+        rdir5, out5, film5, publisher=publisher, status_fn=lambda _u: 200,
+        measure=lambda path: dict(quiet, sha256=render_video.file_sha256(path)))
     assert res["ok"], res
     rec = json.load(open(os.path.join(out5, "delivery.json")))
     assert rec["run_id"] == "run-d5" and rec["page"]["http"] == 200, rec
@@ -1558,6 +1700,80 @@ def test_external_draft_uses_the_draft_gate():
     # And with the records in place, the same body is ready.
     _approve(rdir, through=0)
     assert qa_gate.draft_ready(rdir)[0], qa_gate.draft_ready(rdir)[1]
+
+
+def test_factcheck_covers_each_assertion():
+    """One row for one use of a number does not check another use, or a historical claim."""
+    base = _dir("factcheck-claims")
+    rdir = make_run(base, "run-fa")
+    body = ("Look closely. The study surveyed 11 adults. Another unrelated survey found "
+            "11 percent agreed. Rome burned before the empire ended.")
+    open(os.path.join(rdir, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body + "\n")
+    res = qa_gate.record_factcheck(
+        rdir, [{"claim": "The study surveyed 11 adults.",
+                "source_url": "https://example.test/one",
+                "source_quote": "A quoted line read off the opened source page.",
+                "retrieved_at": "2026-12-29T07:00:00+00:00"}],
+        reviewer="factcheck-1")
+    assert not res["ok"], res
+    assert "no fact-check row" in res["error"], res
+    # A row per assertion is accepted.
+    rows = [
+        {"claim": "The study surveyed 11 adults.", "source_url": "https://example.test/one",
+         "source_quote": "A quoted line read off the opened source page.",
+         "retrieved_at": "2026-12-29T07:00:00+00:00"},
+        {"claim": "Another unrelated survey found 11 percent agreed.",
+         "source_url": "https://example.test/two",
+         "source_quote": "A quoted line read off the second opened source.",
+         "retrieved_at": "2026-12-29T07:00:00+00:00"},
+        {"claim": "Rome burned before the empire ended.",
+         "source_url": "https://example.test/three",
+         "source_quote": "A quoted line read off the third opened source.",
+         "retrieved_at": "2026-12-29T07:00:00+00:00"}]
+    assert qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1")["ok"]
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def test_reuse_keeps_fallback_and_cannot_claim_mixed_cues():
+    """Reuse preserves the prepared fallback, and never asserts effects it did not mix."""
+    base = _dir("reuse-parts")
+    rdir, film = _delivery_fixture(base)
+    out = os.path.join(rdir, "out")
+    master = os.path.join(base, "master.mp4")
+    open(master, "wb").write(b"h264 bytes")
+    first = render_video.prepare_delivery(rdir, out, film,
+                                          os.path.join(rdir, "08_caption.md"),
+                                          fallback=master)
+    assert first["fallback"] == "fallback-master.mp4", first
+    # The reuse caller passes no fallback: the prepared one must survive the rewrite.
+    again = render_video.prepare_delivery(rdir, out, film,
+                                          os.path.join(rdir, "08_caption.md"))
+    assert again["fallback"] == "fallback-master.mp4", again
+    assert "Fallback download" in open(os.path.join(out, "index.html")).read()
+
+    # Planned SFX + no mix receipt: reuse may remeasure loudness but must not claim cues.
+    open(os.path.join(rdir, "09_plan.md"), "w").write("Sound: one timed SFX at 00:02.\n")
+    os.makedirs(os.path.join(rdir, "audio", "sfx"), exist_ok=True)
+    open(os.path.join(rdir, "audio", "sfx", "ping.wav"), "wb").write(b"RIFF")
+    open(os.path.join(rdir, "audio", "sfx", "LICENCE.txt"), "w").write("free\n")
+    json.dump([{"file": "ping.wav", "start": 0.2, "licence": "LICENCE.txt"}],
+              open(os.path.join(rdir, "audio", "sfx", "cues.json"), "w"))
+    quiet = {"integrated_lufs": -14.1, "true_peak_dbtp": -1.8}
+    real_measure = render_video.measure_loudness
+    render_video.measure_loudness = lambda p: dict(
+        quiet, sha256=render_video.file_sha256(p), measured_at="2026-12-29T07:00:00+00:00")
+    try:
+        delivery = render_video.delivery_outcome(rdir, out, film, "caption", None,
+                                                 planned_sfx=1)
+    finally:
+        render_video.measure_loudness = real_measure
+    rec = json.load(open(os.path.join(out, "sound.json")))
+    assert rec["cues"] == 0, rec
+    assert delivery["delivered"] is False
+    assert any("mix receipt" in p or "effect" in p
+               for p in delivery["problems"]), delivery["problems"]
+    shutil.rmtree(base, ignore_errors=True)
 
 
 def test_reuse_does_not_refresh_remote_receipts():
@@ -1783,6 +1999,21 @@ def test_stage_and_ticket_consistency():
     open(os.path.join(rdir, "tickets", "06-image-prompts.md"), "w").write(
         _ticket_text("06-image-prompts.md", "OPEN", ticked=False))
     assert not rl.transition_ticket(rdir, "06-image-prompts.md", "DONE", ["brief.json"])["ok"]
+
+    # The public run_layout CLI is a real caller too: it moves the marker.
+    open(os.path.join(rdir, "tickets", "09-video-build.md"), "w").write(
+        _ticket_text("09-video-build.md", "DONE"))
+    rl.set_stage(rdir, "render", "done", [])
+    old_runs = rl.RUNS
+    rl.RUNS = base
+    try:
+        rc = rl.main(["ticket", "run-s", "09-video-build.md", "BLOCKED",
+                      "--evidence", "brief.json"])
+    finally:
+        rl.RUNS = old_runs
+    assert rc == 0
+    marker = json.load(open(os.path.join(rdir, "stage.json")))
+    assert marker["stage"] == "render" and marker["status"] == "blocked", marker
 
     # A crash between the ticket and the marker leaves 'pending', never a stale success,
     # and repair_stage reconciles it from the ticket.
