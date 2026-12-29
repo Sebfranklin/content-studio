@@ -34,6 +34,22 @@ def _dir(name):
     return tempfile.mkdtemp(prefix="cs-%s-" % name)
 
 
+def _disp(body, facts=(), scripture=None, opinions=()):
+    """A disposition ledger over the body's sentences, one entry per occurrence."""
+    out = []
+    scripture = scripture or {}
+    for i in range(1, len(qa_gate._sentences(body)) + 1):
+        occ = "s%d" % i
+        if i in facts:
+            out.append({"occurrence": occ, "kind": "fact"})
+        elif i in scripture:
+            out.append({"occurrence": occ, "kind": "scripture",
+                        "reference": scripture[i][0], "text": scripture[i][1]})
+        elif i in opinions:
+            out.append({"occurrence": occ, "kind": "opinion"})
+    return out
+
+
 def _ticket_text(name, status="OPEN", *, ticked=True, verdict="PASS (reviewer: test-reviewer)",
                  evidence="a" * 64, reviewer="test-reviewer"):
     """A ticket the gates accept: surfaced evidence, ticked criteria, a reviewer verdict."""
@@ -329,7 +345,8 @@ def _approve(rdir, through=8):
                 "source_url": "https://example.test/source",
                 "source_quote": "A quoted line read off the opened source page.",
                 "retrieved_at": "2026-12-29T07:00:00+00:00"}],
-        reviewer="factcheck-fixture")
+        reviewer="factcheck-fixture",
+        dispositions=[{"occurrence": "s1", "kind": "fact"}])
     qa_gate.record_lineage(rdir)
     return rdir
 
@@ -1032,7 +1049,9 @@ def test_critic_records_are_required():
                      "source_url": "https://example.test/pew",
                      "source_quote": "About 11% of 2,075 adults agreed with the statement.",
                      "retrieved_at": "2026-12-29T07:00:00+00:00"}
-    assert qa_gate.record_factcheck(rdir, [numeric_claim], reviewer="factcheck-1")["ok"]
+    assert qa_gate.record_factcheck(
+        rdir, [numeric_claim], reviewer="factcheck-1",
+        dispositions=_disp(SPOKEN, facts=(2,), opinions=(1,)))["ok"]
     fc = json.load(open(os.path.join(rdir, "04_factcheck.json")))
     fc.pop("script_hash")
     json.dump(fc, open(os.path.join(rdir, "04_factcheck.json"), "w"))
@@ -1099,6 +1118,7 @@ def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
     _img(os.path.join(rdir, "scenes", "scene-01.jpg"), size="1080x1920")
     ref_path = ref_file
     ref_sha = ref_check._sha256(ref_path)
+    scene_sha = ref_check._sha256(os.path.join(rdir, "scenes", "scene-01.jpg"))
     json.dump({"run_id": rid, "project_url": "https://flow.google.com/project/proj-1",
                "source": source, "count": 1, "zip_bytes": 1234,
                "zip_sha256": "b" * 64,
@@ -1107,7 +1127,10 @@ def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
                                     "sha256": ref_sha},
                "scenes": [{"scene": 1, "file": "scenes/scene-01.jpg",
                            "flow_filename": "1.jpg", "prompt": "p",
-                           "flow_src": "https://flow.example/img/abc=s0"}]},
+                           "flow_src": "https://flow.example/img/abc=s0",
+                           "sha256": scene_sha, "width": 1080, "height": 1920,
+                           "fetched": {"ok": True, "http": 200, "matches_landed": True,
+                                       "sha256": scene_sha}}]},
               open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
     json.dump({"run_id": rid, "project_url": "https://flow.google.com/project/proj-1",
                "zip_bytes": 1234, "scene_count": 1},
@@ -1154,6 +1177,9 @@ def test_flow_receipt_gate():
     # ... and bound to the bytes: changing a landed file invalidates it.
     _img(os.path.join(rdir, "scenes", "scene-01.jpg"), colour="blue", size="1080x1920")
     assert any("landed bytes" in p for p in ref_check.run_provenance_problems(rdir))
+    # The fetched identity is bound to the original bytes, so a mutated file can no
+    # longer be re-blessed: restore the exact fetched bytes, then re-aggregate.
+    _img(os.path.join(rdir, "scenes", "scene-01.jpg"), size="1080x1920")
     res = ref_check.aggregate_receipt(rdir, "nano-banana-2.1")
     assert res["ok"], res
 
@@ -1811,13 +1837,14 @@ def test_factcheck_covers_each_assertion():
     open(os.path.join(rdir, "04_script.md"), "w").write(
         "# 04_script.md\n\n## Spoken script\n\n" + body + "\n")
     res = qa_gate.record_factcheck(
-        rdir, [{"claim": "The study surveyed 11 adults.",
+        rdir, [{"claim": "The study surveyed 11 adults.", "occurrence": "s2",
                 "source_url": "https://example.test/one",
                 "source_quote": "A quoted line read off the opened source page.",
                 "retrieved_at": "2026-12-29T07:00:00+00:00"}],
-        reviewer="factcheck-1")
+        reviewer="factcheck-1",
+        dispositions=[{"occurrence": "s2", "kind": "fact"}])
     assert not res["ok"], res
-    assert "occurrence" in res["error"], res
+    assert "disposition" in res["error"], res
     # A row per assertion is accepted.
     rows = [
         {"claim": "The study surveyed 11 adults.", "occurrence": "s2",
@@ -1833,7 +1860,9 @@ def test_factcheck_covers_each_assertion():
          "source_url": "https://example.test/three",
          "source_quote": "A quoted line read off the third opened source.",
          "retrieved_at": "2026-12-29T07:00:00+00:00"}]
-    assert qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1")["ok"]
+    assert qa_gate.record_factcheck(
+        rdir, rows, reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(2, 3, 4), opinions=(1,)))["ok"]
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -1851,8 +1880,9 @@ def test_factcheck_binds_each_assertion_occurrence():
     res = qa_gate.record_factcheck(
         rdir, [{"claim": "The study surveyed 11 adults.", "occurrence": "s1",
                 "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
-    assert not res["ok"] and "no fact-check row" in res["error"], res
+        reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(1, 2, 3)))
+    assert not res["ok"] and "no evidence row" in res["error"], res
 
     # A row whose claim is only the shared number covers nothing.
     rdir2 = make_run(base, "run-fb2")
@@ -1872,7 +1902,8 @@ def test_factcheck_binds_each_assertion_occurrence():
                 ["The study surveyed 11 adults.",
                  "Rome fell before the empire split.",
                  "Jesus rose from the dead."], 1)]
-    res = qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1")
+    res = qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1",
+                                   dispositions=_disp(body, facts=(1, 2, 3)))
     assert res["ok"], res
     shutil.rmtree(base, ignore_errors=True)
 
@@ -1892,14 +1923,16 @@ def test_factcheck_binds_occurrences_explicitly():
     res = qa_gate.record_factcheck(
         rdir, [{"claim": "The study surveyed 11 adults.", "occurrence": "s1",
                 "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
-    assert not res["ok"] and "no fact-check row" in res["error"], res
+        reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(1, 2, 3)))
+    assert not res["ok"] and "no evidence row" in res["error"], res
 
     # A row that names no occurrence is not a bound record.
     res = qa_gate.record_factcheck(
         rdir, [{"claim": "The study surveyed 11 adults.",
                 "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
+        reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(1, 2, 3)))
     assert not res["ok"] and "occurrence" in res["error"], res
 
     # One row per occurrence, each quoting its exact sentence.
@@ -1908,7 +1941,8 @@ def test_factcheck_binds_occurrences_explicitly():
             for i, s in enumerate(["The study surveyed 11 adults.",
                                    "Rome falls before the empire splits.",
                                    "Jesus rises from the dead."], 1)]
-    res = qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1")
+    res = qa_gate.record_factcheck(rdir, rows, reviewer="factcheck-1",
+                                   dispositions=_disp(body, facts=(1, 2, 3)))
     assert res["ok"], res
 
     # Identical repeated sentences: one row cannot cover both occurrences.
@@ -1919,11 +1953,15 @@ def test_factcheck_binds_occurrences_explicitly():
     res = qa_gate.record_factcheck(
         rdir2, [{"claim": "The study surveyed 11 adults.", "occurrence": "s1",
                  "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
-    assert not res["ok"] and "s2" in res["error"], res
+        reviewer="factcheck-1",
+        dispositions=[{"occurrence": "s1", "kind": "fact"}])
+    assert not res["ok"] and "s2" in res["error"] and "disposition" in res["error"], res
     rows2 = [{"claim": "The study surveyed 11 adults.", "occurrence": "s%d" % i,
               "source_url": "https://example.test/%d" % i, **quote} for i in (1, 2)]
-    assert qa_gate.record_factcheck(rdir2, rows2, reviewer="factcheck-1")["ok"]
+    assert qa_gate.record_factcheck(
+        rdir2, rows2, reviewer="factcheck-1",
+        dispositions=_disp("The study surveyed 11 adults. The study surveyed 11 adults.",
+                           facts=(1, 2)))["ok"]
 
     # Unrelated coverage: a row bound to s2 must quote s2's exact sentence.
     rdir3 = make_run(base, "run-fo3")
@@ -1933,8 +1971,78 @@ def test_factcheck_binds_occurrences_explicitly():
     res = qa_gate.record_factcheck(
         rdir3, [{"claim": "The study surveyed 11 adults.", "occurrence": "s2",
                  "source_url": "https://example.test/one", **quote}],
-        reviewer="factcheck-1")
+        reviewer="factcheck-1",
+        dispositions=_disp("The study surveyed 11 adults. The study surveyed 12 adults.",
+                           facts=(1, 2)))
     assert not res["ok"] and "different sentence" in res["error"], res
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def test_factcheck_requires_a_disposition_ledger():
+    """Every sentence occurrence needs an explicit disposition bound to the current
+    script: a fact needs a source row, scripture an exact reference, an opinion an
+    explicit label. A factual sentence outside any heuristic is unreviewed, never
+    approved (Sol pass 6, finding 1)."""
+    base = _dir("factcheck-ledger")
+    quote = {"source_quote": "A quoted line read off the opened source page.",
+             "retrieved_at": "2026-12-29T07:00:00+00:00"}
+    row1 = {"claim": "The study surveyed 11 adults.", "occurrence": "s1",
+            "source_url": "https://example.test/one", **quote}
+    for second in ("Water is wet.", "The earth revolves around the sun.",
+                   "The empire split before the city fell."):
+        rdir = make_run(base, "run-fl-%d" % abs(hash(second)))
+        open(os.path.join(rdir, "04_script.md"), "w").write(
+            "# 04_script.md\n\n## Spoken script\n\n"
+            + "The study surveyed 11 adults. " + second + "\n")
+        res = qa_gate.record_factcheck(
+            rdir, [row1], reviewer="factcheck-1",
+            dispositions=[{"occurrence": "s1", "kind": "fact"}])
+        assert not res["ok"] and "s2" in res["error"] and "disposition" in res["error"], res
+
+    # A complete ledger passes: the fact has its row, the opinion is labelled.
+    body = "The study surveyed 11 adults. Water is wet."
+    rdir = make_run(base, "run-fl-ok")
+    open(os.path.join(rdir, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body + "\n")
+    res = qa_gate.record_factcheck(
+        rdir, [row1], reviewer="factcheck-1",
+        dispositions=_disp(body, facts=(1,), opinions=(2,)))
+    assert res["ok"], res
+
+    # Duplicate and unknown occurrence ids are refused; separate ids pass.
+    body2 = "The study surveyed 11 adults. The study surveyed 11 adults."
+    rdir2 = make_run(base, "run-fl2")
+    open(os.path.join(rdir2, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body2 + "\n")
+    rows2 = [{"claim": "The study surveyed 11 adults.", "occurrence": "s%d" % i,
+              "source_url": "https://example.test/%d" % i, **quote} for i in (1, 2)]
+    res = qa_gate.record_factcheck(
+        rdir2, rows2, reviewer="factcheck-1",
+        dispositions=[{"occurrence": "s1", "kind": "fact"},
+                      {"occurrence": "s1", "kind": "fact"}])
+    assert not res["ok"] and "more than once" in res["error"], res
+    res = qa_gate.record_factcheck(
+        rdir2, rows2, reviewer="factcheck-1",
+        dispositions=[{"occurrence": "s1", "kind": "fact"},
+                      {"occurrence": "s9", "kind": "fact"}])
+    assert not res["ok"] and "s9" in res["error"], res
+    assert qa_gate.record_factcheck(
+        rdir2, rows2, reviewer="factcheck-1", dispositions=_disp(body2, facts=(1, 2)))["ok"]
+
+    # Scripture: an exact reference bound to its sentence, no fact row needed.
+    body3 = "Paul says in Romans 8:28 that all things work together for good."
+    rdir3 = make_run(base, "run-fl3")
+    open(os.path.join(rdir3, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body3 + "\n")
+    res = qa_gate.record_factcheck(
+        rdir3, [], reviewer="factcheck-1",
+        dispositions=_disp(body3, scripture={1: ("Romans 8:28",
+                                                 "all things work together for good")}))
+    assert res["ok"], res
+    res = qa_gate.record_factcheck(
+        rdir3, [], reviewer="factcheck-1",
+        dispositions=_disp(body3, scripture={1: ("John 3:16", "for God so loved")}))
+    assert not res["ok"] and "not in that sentence" in res["error"], res
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -1949,27 +2057,65 @@ def test_fetched_identity_and_observed_model():
                        timeout=120)
     assert p.returncode == 0, p.stdout[-600:] + p.stderr[-300:]
     for marker in ("fetched bytes that differ from the landed file fail closed",
-                   "a prompt that names a model is not model evidence",
-                   "model read from the observed model field"):
+                   "a prompt-only mention is not model evidence",
+                   "ambiguous observed generation models fail closed",
+                   "observed completion message names the model and scene batch",
+                   "default confirmation and generated-batch evidence are distinct"):
         assert marker in p.stdout, p.stdout[-800:]
 
-    # The consumer keeps the fetched identity and refuses a mismatched one.
     base = _dir("flow-fetched")
     rdir = _provenance_run(base, "run-z2")
     ref_check.record_meaning_check(rdir, "PASS", reviewer="eye-1")
     assert ref_check.run_provenance_problems(rdir) == [], ref_check.run_provenance_problems(rdir)
-    rec = json.load(open(os.path.join(rdir, "flow-receipt.json")))
-    rec["scenes"][0]["fetched"] = {"ok": True, "http": 200, "matches_landed": False}
-    json.dump(rec, open(os.path.join(rdir, "flow-receipt.json"), "w"))
-    assert any("fetched" in p.lower() for p in ref_check.run_provenance_problems(rdir))
+    landed = ref_check._sha256(os.path.join(rdir, "scenes", "scene-01.jpg"))
 
-    # Aggregation refuses the mismatched record at the source too.
+    # Missing fetched record, missing flag, and a true flag with a contradictory
+    # hash all fail downstream; only the true matching identity passes.
+    for why, fetched in (
+            ("missing", None),
+            ("no flag", {"ok": True}),
+            ("false flag", {"ok": True, "http": 200, "matches_landed": False,
+                            "sha256": landed}),
+            ("conflicting hash", {"ok": True, "http": 200, "matches_landed": True,
+                                  "sha256": "c" * 64})):
+        rec = json.load(open(os.path.join(rdir, "flow-receipt.json")))
+        if fetched is None:
+            rec["scenes"][0].pop("fetched", None)
+        else:
+            rec["scenes"][0]["fetched"] = fetched
+        json.dump(rec, open(os.path.join(rdir, "flow-receipt.json"), "w"))
+        problems = ref_check.run_provenance_problems(rdir)
+        assert any("fetched" in p.lower() for p in problems), (why, problems)
+    rec = json.load(open(os.path.join(rdir, "flow-receipt.json")))
+    rec["scenes"][0]["fetched"] = {"ok": True, "http": 200, "matches_landed": True,
+                                   "sha256": landed}
+    json.dump(rec, open(os.path.join(rdir, "flow-receipt.json"), "w"))
+    assert ref_check.run_provenance_problems(rdir) == [], ref_check.run_provenance_problems(rdir)
+
+    # Aggregation refuses the same cases at the source: no record, no flag, and a
+    # hash that contradicts the landed bytes.
+    for why, fetched in (
+            ("missing", None),
+            ("no flag", {"ok": True}),
+            ("false flag", {"ok": True, "http": 200, "matches_landed": False,
+                            "sha256": landed}),
+            ("conflicting hash", {"ok": True, "http": 200, "matches_landed": True,
+                                  "sha256": "c" * 64})):
+        doc = json.load(open(os.path.join(rdir, "scenes", "scenes.json")))
+        if fetched is None:
+            doc["scenes"][0].pop("fetched", None)
+        else:
+            doc["scenes"][0]["fetched"] = fetched
+        json.dump(doc, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
+        if os.path.exists(os.path.join(rdir, "flow-receipt.json")):
+            os.remove(os.path.join(rdir, "flow-receipt.json"))
+        res = ref_check.aggregate_receipt(rdir, "nano-banana-2.1")
+        assert not res["ok"] and "fetched" in res["error"].lower(), (why, res)
     doc = json.load(open(os.path.join(rdir, "scenes", "scenes.json")))
-    doc["scenes"][0]["fetched"] = {"ok": True, "http": 200, "matches_landed": False}
+    doc["scenes"][0]["fetched"] = {"ok": True, "http": 200, "matches_landed": True,
+                                   "sha256": landed}
     json.dump(doc, open(os.path.join(rdir, "scenes", "scenes.json"), "w"))
-    os.remove(os.path.join(rdir, "flow-receipt.json"))
-    res = ref_check.aggregate_receipt(rdir, "nano-banana-2.1")
-    assert not res["ok"] and "fetched" in res["error"].lower(), res
+    assert ref_check.aggregate_receipt(rdir, "nano-banana-2.1")["ok"]
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -2242,8 +2388,22 @@ def test_public_ticket_checker_is_a_gate():
     assert run2("check", "--run-id", run_id2).returncode == 0, \
         run2("check", "--run-id", run_id2).stdout[-400:]
     os.remove(os.path.join(base2, "runs", run_id2, "brief.json"))
-    p = run2("check", "--run-id", run_id2)
+
+    # Dangling run-relative evidence stays false even when a same-named file exists
+    # in the caller's cwd (Sol pass 6, finding 4).
+    decoy = _dir("decoy-cwd")
+    open(os.path.join(decoy, "brief.json"), "w").write("{}\n")
+    p = subprocess.run([sys.executable, script, "check", "--run-id", run_id2],
+                       capture_output=True, text=True, env=env2, cwd=decoy, timeout=120)
     assert p.returncode == 1 and "evidence" in p.stdout.lower(), (p.returncode, p.stdout)
+
+    # ...and the run-root file passes from / and from the repo root alike.
+    open(os.path.join(base2, "runs", run_id2, "brief.json"), "w").write("{}\n")
+    for cwd in ("/", ROOT):
+        p = subprocess.run([sys.executable, script, "check", "--run-id", run_id2],
+                           capture_output=True, text=True, env=env2, cwd=cwd, timeout=120)
+        assert p.returncode == 0, (cwd, p.stdout[-300:])
+    shutil.rmtree(decoy, ignore_errors=True)
     shutil.rmtree(base2, ignore_errors=True)
     shutil.rmtree(base, ignore_errors=True)
 

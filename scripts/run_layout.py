@@ -363,7 +363,9 @@ def parse_ticket(text: str) -> dict:
 
 
 def _evidence_is_linked(rdir: str, line: str) -> bool:
-    """An evidence line is a link when it names a real file, or a live-looking URL."""
+    """An evidence line is a link when it names a real file of THIS run, or a
+    live-looking URL. Relative paths resolve only from the run; an unrelated cwd
+    can never supply evidence."""
     if re.search(r"https://\S+\.\S+", str(line)):
         return True
     if re.search(r"\b[0-9a-f]{64}\b", str(line)):
@@ -375,7 +377,10 @@ def _evidence_is_linked(rdir: str, line: str) -> bool:
         for cand in (tok, tok.rstrip("/")):
             if not cand or cand.startswith("-"):
                 continue
-            if os.path.exists(os.path.join(rdir, cand)) or os.path.exists(cand):
+            if os.path.isabs(cand):
+                if os.path.exists(cand):
+                    return True
+            elif os.path.exists(os.path.join(rdir, cand)):
                 return True
     return False
 
