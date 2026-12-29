@@ -650,9 +650,13 @@ def record_factcheck(rdir, claims, reviewer):
         if not re.match(r"^https://\S+\.\S+", url):
             return {"ok": False, "error": "claim %r has no opened https source URL"
                                           % claim[:60]}
+        if not str(c.get("occurrence") or "").strip():
+            return {"ok": False, "error": "row for claim %r does not name the sentence "
+                                          "occurrence (s<N>) it approves" % claim[:60]}
         if _norm_claim(claim) not in _norm_claim(body):
             problems.append("claim %r does not appear in the spoken script" % claim[:60])
-        rows.append({"claim": claim, "source_url": url,
+        rows.append({"claim": claim, "occurrence": str(c.get("occurrence") or "").strip(),
+                     "source_url": url,
                      "kind": str(c.get("kind") or "fact"),
                      "source_quote": str(c.get("source_quote")
                                          or c.get("quoted_snippet") or "")[:400],
@@ -692,22 +696,33 @@ _IRREGULAR_PAST = re.compile(
     r"wrote|grew|knew|threw|drew|flew|ate|drank|sang|swam|slept|spent|stuck|swung|woke|"
     r"wore|split|cut|hit|put|set|hurt|let|shut|cost|spread|became|died|saw|chose|rose)\b",
     re.I)
+# Historical narration also happens in the present tense: 'Rome falls', 'Jesus rises'.
+_PRESENT = re.compile(
+    r"\b(?:falls?|rises?|stands?|remains?|dies|wins?|loses?|begins?|ends?|becomes?|rules?|"
+    r"reigns?|lives?|leads?|builds?|writes?|speaks?|returns?|marries?|fights?|spreads?|"
+    r"teaches?|preaches?|heals?|performs?|claims?|argues?|finds?|shows?|reveals?|"
+    r"predicts?|warns?|promises?|describes?|contains?|includes?|offers?|costs?|takes?|"
+    r"gives?|makes?|goes?|tells?|sends?|keeps?|holds?|brings?|buys?|sells?|sits?|runs?|"
+    r"comes?|walks?|loves?|hates?|says?)\b", re.I)
 _SENTENCE_OPENERS = set("""the a an this that these those it its they them their we our you your i he she
 his her there here another other some many most each every nobody someone everyone people
 then so and but or because when while after before since now today however although""".split())
 
 
+def _sentences(text):
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", str(text or "")) if s.strip()]
+
+
 def assertions(text):
     """The script's factual assertions: the units a reviewer must actually check.
 
-    A number value is not an assertion: the same `11` can appear in two unrelated
-    sentences and one row would "cover" both. Each sentence carrying a number, a year,
-    a scripture reference, or a past-tense claim about a named thing is its own unit."""
+    Each carries a stable occurrence id (`s<_sentence number>`), so two identical
+    sentences are two occurrences and one row can never stand for both. A number
+    value is not an assertion: the same `11` can appear in two unrelated sentences.
+    Each sentence carrying a number, a year, a scripture reference, or a past- or
+    present-tense claim about a named thing is its own unit."""
     out = []
-    for sentence in re.split(r"(?<=[.!?])\s+", str(text or "")):
-        s = sentence.strip()
-        if not s:
-            continue
+    for i, s in enumerate(_sentences(text), 1):
         nums = number_tokens(s)
         refs = scripture_refs(s)
         years = re.findall(r"\b(?:1[0-9]{3}|20[0-9]{2})\b", s)
@@ -716,34 +731,43 @@ def assertions(text):
         first = words[0] if words else ""
         named_subject = (first[:1].isupper() and len(first) > 2
                          and first.lower() not in _SENTENCE_OPENERS)
-        historical = (bool(_PAST_TENSE.search(s)) or bool(_IRREGULAR_PAST.search(s))) and (
-            bool(mid_caps) or bool(years) or named_subject)
-        if nums or refs or years or historical:
-            out.append({"text": s, "numbers": nums, "refs": refs})
+        narrated = ((_PAST_TENSE.search(s) or _IRREGULAR_PAST.search(s)
+                     or _PRESENT.search(s)) and
+                    (bool(mid_caps) or bool(years) or named_subject))
+        if nums or refs or years or narrated:
+            out.append({"id": "s%d" % i, "text": s, "numbers": nums, "refs": refs})
     return out
 
 
 def coverage_problems(body, rows):
-    """Every assertion needs a row bound to it: the row's claim must quote the whole
-    assertion, so one shared substring (the single `11`) cannot 'cover' two unrelated
-    occurrences, and a row always names the exact sentence it approved."""
+    """Every assertion occurrence needs a row bound to it by occurrence id, quoting
+    that exact sentence: absent, duplicated or unrelated coverage is refused."""
     problems = []
-    claims = [(_norm_claim(r.get("claim")), number_tokens(r.get("claim")))
-              for r in rows if isinstance(r, dict)]
-    for a in assertions(body):
-        full = _norm_claim(a["text"])
-        hit = [(c, nums) for c, nums in claims if c and full and full in c]
-        if not hit:
-            problems.append("assertion has no fact-check row quoting it in full: %r"
-                            % a["text"][:80])
+    smap = {("s%d" % i): _norm_claim(s) for i, s in enumerate(_sentences(body), 1)}
+    used = set()
+    for r in rows:
+        if not isinstance(r, dict):
             continue
-        covered = set()
-        for _c, nums in hit:
-            covered.update(nums)
-        missing = [n for n in a["numbers"] if n not in covered]
-        if missing:
-            problems.append("assertion %r has no row naming %s"
-                            % (a["text"][:60], ", ".join(sorted(set(missing))[:4])))
+        occ = str(r.get("occurrence") or "").strip()
+        claim = _norm_claim(r.get("claim"))
+        if not occ:
+            problems.append("row for claim %r does not name the sentence occurrence "
+                            "(s<N>) it approves" % str(r.get("claim"))[:60])
+            continue
+        if occ not in smap:
+            problems.append("row names occurrence %s, which is not in the script" % occ)
+            continue
+        if occ in used:
+            problems.append("occurrence %s is covered more than once" % occ)
+            continue
+        used.add(occ)
+        if claim != smap[occ]:
+            problems.append("row for occurrence %s quotes a different sentence than the "
+                            "script's" % occ)
+    for a in assertions(body):
+        if a["id"] not in used:
+            problems.append("assertion occurrence %s has no fact-check row: %r"
+                            % (a["id"], a["text"][:80]))
     return problems
 
 

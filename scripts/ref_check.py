@@ -166,8 +166,13 @@ def aggregate_receipt(rdir, model=None, reference=None):
             problems.append("scene %s records no exact fetched full-size =s0 URL: a zip "
                             "hash or member name is not the fetched source"
                             % (r.get("scene") or "?"))
+        fetched = r.get("fetched") if isinstance(r.get("fetched"), dict) else None
+        if fetched and (not fetched.get("ok") or fetched.get("matches_landed") is False):
+            problems.append("scene %s fetched bytes are not the landed bytes: the recorded "
+                            "source did not produce this file" % (r.get("scene") or "?"))
         rows.append({"scene": r.get("scene"), "file": rel, "sha256": _sha256(path),
                      "width": w, "height": h, "flow_src": src,
+                     "fetched": fetched or {},
                      "flow_filename": r.get("flow_filename") or ""})
     if missing:
         problems.append("scenes.json names file(s) that are not on disk: " + ", ".join(missing[:4]))
@@ -337,6 +342,10 @@ def run_provenance_problems(rdir, brief=None):
             if not row.get("height"):
                 problems.append("scene %s recorded no height" % n)
         src = str(r.get("flow_src") or (row or {}).get("flow_src") or "")
+        fetched = row.get("fetched") if isinstance((row or {}).get("fetched"), dict) else {}
+        if fetched and (not fetched.get("ok") or fetched.get("matches_landed") is False):
+            problems.append("scene %s receipt records a fetched source whose bytes are not "
+                            "the landed file" % n)
         zip_sha = str((receipt.get("download") or {}).get("zip_sha256") or "")
         # The exact fetched full-size URL is required on every route: an archive hash
         # identifies the container, never the source the image was fetched from.
