@@ -341,8 +341,144 @@ def ticket_path(rdir: str, name: str) -> str:
     return os.path.join(rdir, "tickets", name)
 
 
+def parse_ticket(text: str) -> dict:
+    """Read one ticket the way the gates read it: status, ticked criteria, evidence,
+    verdict and reviewer id. A status line alone is not a completed ticket."""
+    text = str(text or "")
+    status = re.search(r"(?m)^Status:\s*(\w+)", text)
+    criteria = [{"checked": bool(m.group(1).strip()), "text": m.group(2).strip()}
+                for m in re.finditer(r"(?m)^- \[([ xX])\]\s*(.*)$", text)]
+    verdict_line = re.search(r"(?m)^- Critic verdict:\s*(.*)$", text)
+    reviewer_line = re.search(r"(?m)^- Reviewer:\s*(\S+)", text)
+    verdict = verdict_line.group(1).strip() if verdict_line else ""
+    m = re.search(r"reviewer:\s*([^)\s]+)", verdict)
+    reviewer = m.group(1) if m else (reviewer_line.group(1) if reviewer_line else "")
+    block = re.search(r"(?s)## Evidence\s*(.*)$", text)
+    evidence = [ln[2:].strip() for ln in (block.group(1).splitlines() if block else [])
+                if ln.startswith("- ")]
+    return {"status": status.group(1).upper() if status else "MISSING",
+            "criteria": criteria, "evidence": evidence,
+            "verdict": verdict, "reviewer": reviewer,
+            "passed": verdict.upper().startswith("PASS") and bool(reviewer)}
+
+
+def _evidence_is_linked(rdir: str, line: str) -> bool:
+    """An evidence line is a link when it names a real file, or a live-looking URL."""
+    if re.search(r"https://\S+\.\S+", str(line)):
+        return True
+    if re.search(r"\b[0-9a-f]{64}\b", str(line)):
+        return True   # a content hash names the bytes the evidence is about
+    for raw in re.split(r"[\s,;()\[\]]+", str(line)):
+        tok = raw.strip("`'\".")
+        if not tok or tok in ("/", "./", "../", "~") or ("." not in tok and "/" not in tok):
+            continue
+        for cand in (tok, tok.rstrip("/")):
+            if not cand or cand.startswith("-"):
+                continue
+            if os.path.exists(os.path.join(rdir, cand)) or os.path.exists(cand):
+                return True
+    return False
+
+
+def ticket_problems(rdir: str, names=None, require_done: bool = True,
+                    new_evidence=None) -> list:
+    """Every reason these tickets are not finished work, in the order they block.
+
+    `require_done=False` is the view a producer needs when it is about to write the
+    DONE itself: the criteria, evidence and reviewer verdict must already be there."""
+    problems = []
+    for name in (names if names is not None else TICKETS):
+        p = ticket_path(rdir, name)
+        if not os.path.isfile(p):
+            problems.append("ticket %s is missing" % name)
+            continue
+        t = parse_ticket(open(p, encoding="utf-8").read())
+        if require_done and t["status"] != "DONE":
+            problems.append("ticket %s is %s, not DONE" % (name, t["status"]))
+        open_boxes = [c for c in t["criteria"] if not c["checked"]]
+        if open_boxes:
+            problems.append("ticket %s has %d unchecked criterion/criteria (first: %r)"
+                            % (name, len(open_boxes), open_boxes[0]["text"][:70]))
+        if not t["passed"]:
+            problems.append("ticket %s has no reviewer PASS verdict (found %r)"
+                            % (name, t["verdict"][:60] or "nothing"))
+        evidence = list(new_evidence or []) + list(t["evidence"])
+        if not evidence:
+            problems.append("ticket %s carries no evidence lines" % name)
+        elif not any(_evidence_is_linked(rdir, str(e)) for e in evidence):
+            problems.append("ticket %s evidence names no file, command or URL" % name)
+    return problems
+
+
+def stage_problems(rdir: str, stage: str) -> list:
+    """The tickets one stage owns, checked the same way render and delivery check them."""
+    name = STAGE_TICKET.get(stage)
+    if not name:
+        return ["no ticket for stage " + str(stage)]
+    return ticket_problems(rdir, [name])
+
+
+def _ticket_gate_problems(rdir: str, name: str, text: str, new_evidence=None) -> list:
+    """A single ticket's own gate, without the status test (the transition writes it).
+
+    Evidence supplied BY the transition counts: a producer's receipt is written as part
+    of closing the ticket, and checking only the previous lines would refuse it."""
+    t = parse_ticket(text)
+    evidence = list(new_evidence or []) + list(t["evidence"])
+    problems = []
+    open_boxes = [c for c in t["criteria"] if not c["checked"]]
+    if open_boxes:
+        problems.append("%d unchecked criterion/criteria (first: %r)"
+                        % (len(open_boxes), open_boxes[0]["text"][:60]))
+    if not t["passed"]:
+        problems.append("no reviewer PASS verdict (found %r)" % (t["verdict"][:50] or "nothing"))
+    if not evidence:
+        problems.append("no evidence lines")
+    elif not any(_evidence_is_linked(rdir, str(e)) for e in evidence):
+        problems.append("evidence names no file, command or URL")
+    return problems
+
+
+def record_review(rdir: str, name: str, verdict: str, reviewer: str, note: str = "") -> dict:
+    """Write the reviewer's own PASS/FAIL. The status is left alone: a reviewer
+    records a judgement, it does not close the ticket."""
+    if name not in TICKETS:
+        return {"ok": False, "error": "unknown ticket " + str(name)}
+    path = ticket_path(rdir, name)
+    if not os.path.isfile(path):
+        return {"ok": False, "error": "ticket not found: " + name}
+    verdict = str(verdict).upper()
+    if verdict not in ("PASS", "FAIL"):
+        return {"ok": False, "error": "verdict must be PASS or FAIL"}
+    if not str(reviewer or "").strip():
+        return {"ok": False, "error": "a reviewer id is required: an anonymous PASS is not one"}
+    line = "- Critic verdict: %s (reviewer: %s)" % (verdict, reviewer.strip())
+    with _FileLock(path):
+        text = open(path, encoding="utf-8").read()
+        old_verdict = re.search(r"(?m)^- Critic verdict:\s*(.*)$", text)
+        if old_verdict:
+            new = re.sub(r"(?m)^- Critic verdict:.*$", lambda _m: line, text, count=1)
+            # Keep the superseded judgement: the last verdict wins, the history stays.
+            new = new.rstrip() + "\n- Verdict history: %s · %s · %s\n" % (
+                now_iso(), old_verdict.group(1)[:120], reviewer.strip())
+        else:
+            new = re.sub(r"(?m)^## Evidence\s*$",
+                         "## Critic verification\n%s\n\n## Evidence" % line, text, count=1)
+            if new == text:
+                new = text.rstrip() + "\n\n## Critic verification\n%s\n" % line
+        if not re.search(r"(?m)^- Reviewer:\s*\S+", new):
+            new = new.replace(line, line + "\n- Reviewer: " + reviewer.strip(), 1)
+        if note:
+            new = new.rstrip() + "\n- Review note: " + str(note)[:200] + "\n"
+        atomic_write_text(path, new)
+    return {"ok": True, "ticket": name, "verdict": verdict, "reviewer": reviewer}
+
+
 def set_ticket(rdir: str, name: str, status: str, evidence=None, note: str = "") -> dict:
-    """Rewrite one ticket's status and evidence atomically. Failures never land here."""
+    """Rewrite one ticket's status and evidence atomically. Failures never land here.
+
+    A DONE without a reviewer PASS is refused: that is exactly how e541 shipped five
+    DONE tickets reading 'PENDING REVIEW' (§D2)."""
     if name not in TICKETS:
         return {"ok": False, "error": "unknown ticket " + str(name)}
     path = ticket_path(rdir, name)
@@ -355,35 +491,192 @@ def set_ticket(rdir: str, name: str, status: str, evidence=None, note: str = "")
     with _FileLock(path):
         with open(path, encoding="utf-8") as f:
             text = f.read()
+        m = re.search(r"(?m)^- Critic verdict:\s*(.*)$", text)
+        verdict = (m.group(1).strip() if m else "OPEN") or "OPEN"
+        if status == "DONE":
+            # The manual path is held to the same gate as mark_stage: a typed PASS is
+            # not a finished ticket (§D1).
+            unmet = _ticket_gate_problems(rdir, name, text, evidence)
+            if unmet:
+                return {"ok": False, "error": "refusing DONE for %s: %s"
+                                              % (name, "; ".join(unmet[:3])),
+                        "problems": unmet}
         new = re.sub(r"(?m)^Status:.*$", "Status: " + status, text, count=1)
         if "Status:" not in new:
             new = "Status: " + status + "\n\n" + new
-        # The critic column belongs to the reviewer: keep a PASS/FAIL verdict, and
-        # never let a passing stage claim it has been reviewed.
-        m = re.search(r"(?m)^- Critic verdict:\s*(.*)$", new)
-        verdict = (m.group(1).strip() if m else "OPEN") or "OPEN"
-        if status == "DONE" and verdict.upper() in ("OPEN", ""):
+        if status != "DONE" and verdict.upper() in ("OPEN", ""):
             verdict = "PENDING REVIEW"
         stamp = f"{now_iso()} · {status}" + (f" · {note}" if note else "")
         block = "\n".join([stamp] + ["- " + e for e in evidence]
                           + ["- Critic verdict: " + verdict]) + "\n"
+        history = re.findall(r"(?m)^- (?:(?:Review|Verdict) history|Review note):.*$", new)
         head = re.search(r"(?m)^## Evidence\s*$", new)
         if head:
             new = new[:head.end()] + "\n" + block
         else:
             new = new.rstrip() + "\n\n## Evidence\n" + block
+        if history:
+            new = new.rstrip() + "\n" + "\n".join(history) + "\n"
         atomic_write_text(path, new)
     return {"ok": True, "ticket": name, "status": status, "evidence": evidence}
 
 
+# ------------------------------------------------------------- one stage marker
+STAGE_FILE = "stage.json"
+STAGE_OF_TICKET = {t: st for st, t in STAGE_TICKET.items()}
+TRANSITION_LOCK = ".transition"
+
+
+def set_stage(rdir: str, stage: str, status: str = "started", evidence=None, extra=None) -> dict:
+    """One writer for stage.json, under the same lock as the tickets.
+
+    A stage marker is a claim about progress, so it is written after the ticket
+    transition, never before (§D11)."""
+    path = os.path.join(rdir, STAGE_FILE)
+    with _FileLock(path):
+        cur = read_json(path, {}) or {}
+        cur.update({"stage": stage, "status": status,
+                    "evidence": [str(e) for e in (evidence or [])],
+                    "updated_at": now_iso()})
+        cur.update(extra or {})
+        atomic_write_json(path, cur)
+        return cur
+
+
+def _transition(rdir: str, fn):
+    """One run-level lock for ticket+marker writes, so the pair cannot interleave."""
+    with _FileLock(os.path.join(rdir, "tickets", TRANSITION_LOCK)):
+        return fn()
+
+
+def transition_ticket(rdir: str, name: str, status: str, evidence=None, note: str = "") -> dict:
+    """The manual/producer path: same gate as mark_stage, and the marker follows.
+
+    The marker is written 'pending' before the ticket and final after it, so a crash
+    midway leaves an honest in-between state instead of a stale success."""
+    stage = STAGE_OF_TICKET.get(name)
+
+    def run():
+        if stage:
+            set_stage(rdir, stage, "pending", [])
+        res = set_ticket(rdir, name, status, evidence, note)
+        if res.get("ok") and stage:
+            set_stage(rdir, stage, "done" if status == "DONE" else
+                      ("blocked" if status == "BLOCKED" else "open"), evidence or [])
+        return res
+    return _transition(rdir, run)
+
+
 def mark_stage(rdir: str, stage: str, ok: bool, evidence=None, note: str = "") -> dict:
-    """A validated stage marks its ticket DONE; a failure marks it BLOCKED."""
+    """A validated stage marks its ticket DONE; a failure marks it BLOCKED.
+
+    DONE is only allowed when the ticket itself is finished work: checked criteria,
+    linked evidence and a reviewer PASS. Anything less records BLOCKED with the
+    reasons, and the stage marker follows the ticket, under one lock."""
     name = STAGE_TICKET.get(stage)
     if not name:
         return {"ok": False, "error": "no ticket for stage " + str(stage)}
-    if not ok:
-        return set_ticket(rdir, name, "BLOCKED", evidence, note or "stage failed")
-    return set_ticket(rdir, name, "DONE", evidence, note)
+    evidence = [str(x) for x in (evidence or []) if str(x).strip()]
+
+    def run():
+        if not ok:
+            set_stage(rdir, stage, "pending", [])
+            res = set_ticket(rdir, name, "BLOCKED", evidence, note or "stage failed")
+            if res.get("ok"):
+                set_stage(rdir, stage, "blocked", evidence)
+            return {**res, "status": "BLOCKED"}
+        problems = ticket_problems(rdir, [name], require_done=False, new_evidence=evidence)
+        if problems:
+            set_stage(rdir, stage, "pending", [])
+            res = set_ticket(rdir, name, "BLOCKED", problems + evidence,
+                             note="prerequisites unmet")
+            set_stage(rdir, stage, "blocked", problems if res.get("ok") else evidence)
+            return {"ok": False, "status": "BLOCKED", "ticket": name,
+                    "error": "ticket prerequisites unmet", "problems": problems}
+        set_stage(rdir, stage, "pending", [])
+        res = set_ticket(rdir, name, "DONE", evidence, note)
+        if not res.get("ok"):
+            set_stage(rdir, stage, "blocked", [res.get("error", "")])
+            return {**res, "status": "BLOCKED"}
+        set_stage(rdir, stage, "done", evidence)
+        return {**res, "status": "DONE"}
+    return _transition(rdir, run)
+
+
+def repair_stage(rdir: str) -> dict:
+    """Reconcile a marker left 'pending' by a crash, from the ticket's own status."""
+    marker = read_json(os.path.join(rdir, STAGE_FILE), {}) or {}
+    stage = str(marker.get("stage") or "")
+    name = STAGE_TICKET.get(stage)
+    if not name or marker.get("status") != "pending":
+        return {"ok": True, "action": "nothing to repair"}
+    status = ticket_states(rdir).get(name)
+    final = {"DONE": "done", "BLOCKED": "blocked"}.get(str(status), "open")
+    set_stage(rdir, stage, final, marker.get("evidence") or [])
+    return {"ok": True, "action": "reconciled", "stage": stage, "status": final}
+
+
+def board_evidence(rdir: str) -> dict:
+    """The board's two recorded events, read from its evidence entries only.
+
+    Searching the whole ticket found the template's own instructions, which is how a
+    board with no review at all passed both checks."""
+    p = ticket_path(rdir, "12-critic-review.md")
+    if not os.path.isfile(p):
+        return {"prepared": "", "final": "", "text": ""}
+    text = open(p, encoding="utf-8").read()
+    t = parse_ticket(text)
+    # Only the evidence block counts: the template's instructions are not evidence.
+    prepared = next((e for e in t["evidence"]
+                     if re.search(r"(?i)\bprepared review\b", e)), "")
+    final = next((e for e in t["evidence"]
+                  if re.search(r"(?i)\bfinal delivery\b", e)), "")
+    return {"prepared": prepared, "final": final, "text": text}
+
+
+def pre_publish_problems(rdir: str) -> list:
+    """Before publishing: tickets 00-10 are finished and 12 has reviewed the prepared
+    local artifacts. Ticket 11 is deliberately NOT in this list: it can only close
+    after the remote check, so requiring it here would be a circular wait.
+
+    The board records the prepared review in its evidence; the final confirmation is a
+    second line written after publication (post_publish_problems)."""
+    problems = ticket_problems(rdir, TICKETS[:11] + ["12-critic-review.md"])
+    if not board_evidence(rdir)["prepared"]:
+        problems.append("ticket 12-critic-review.md records no prepared-review evidence "
+                        "entry (a line starting 'prepared review:')")
+    return problems
+
+
+def post_publish_problems(rdir: str) -> list:
+    """After publishing: 11 is DONE only with a remote receipt, and 12 records the
+    final delivery confirmation."""
+    problems = ticket_problems(rdir, ["11-qa-delivery.md", "12-critic-review.md"])
+    p = ticket_path(rdir, "11-qa-delivery.md")
+    if os.path.isfile(p):
+        text = open(p, encoding="utf-8").read()
+        if not re.search(r"https://\S+", text):
+            problems.append("ticket 11-qa-delivery.md carries no https delivery URL")
+        if not re.search(r"\b200\b", text):
+            problems.append("ticket 11-qa-delivery.md records no HTTP 200 check")
+    if not board_evidence(rdir)["final"]:
+        problems.append("ticket 12-critic-review.md has no final-delivery evidence entry "
+                        "(a line starting 'final delivery:')")
+    return problems
+
+
+def stage_status(rdir: str) -> dict:
+    """The marker, the ticket it owns, and whether they agree."""
+    marker = read_json(os.path.join(rdir, STAGE_FILE), {}) or {}
+    tickets = ticket_states(rdir)
+    stage = str(marker.get("stage") or "")
+    name = STAGE_TICKET.get(stage)
+    consistent = True
+    if name and tickets.get(name) not in (None, "MISSING"):
+        consistent = (tickets[name] == "DONE") == (marker.get("status") == "done")
+    return {"stage": stage, "status": str(marker.get("status") or ""),
+            "ticket": name, "ticket_status": tickets.get(name) if name else None,
+            "consistent": consistent, "delivered": delivered(rdir)}
 
 
 def ticket_states(rdir: str) -> dict:
@@ -405,15 +698,30 @@ def stage_of(rdir: str) -> str:
 
 
 def delivered(rdir: str) -> bool:
-    """A run with a finished film or page is waiting on a person, not resumable work."""
-    out = os.path.join(rdir, OUTDIR)
-    if not os.path.isdir(out):
+    """A delivered run has a remote receipt, not just a file in out/.
+
+    A local page passing its codec checks is not a delivery (§D9): the run is only
+    delivered when ticket 11 is DONE with an https URL and an HTTP 200 record. A run
+    with no tickets at all (a legacy run) keeps the old out/ test."""
+    tickets = ticket_states(rdir)
+    if not tickets or all(v == "MISSING" for v in tickets.values()):
+        out = os.path.join(rdir, OUTDIR)
+        if not os.path.isdir(out):
+            return False
+        return any(n.lower() == "index.html" or n.lower().endswith((".mp4", ".mov", ".webm"))
+                   for n in os.listdir(out))
+    p = ticket_path(rdir, "11-qa-delivery.md")
+    if not os.path.isfile(p):
         return False
-    for name in os.listdir(out):
-        low = name.lower()
-        if low == "index.html" or low.endswith((".mp4", ".mov", ".webm")):
-            return True
-    return False
+    text = open(p, encoding="utf-8").read()
+    t = parse_ticket(text)
+    if not (t["status"] == "DONE" and re.search(r"https://\S+", text)
+            and re.search(r"\b200\b", text)):
+        return False
+    # ... and the board must have recorded the final confirmation, not just a prepared
+    # review of the local files.
+    return parse_ticket(board_evidence(rdir)["text"])["status"] == "DONE" \
+        and bool(board_evidence(rdir)["final"])
 
 
 def in_progress(track: str, max_age_hours: float = 12.0, runs_dir: str | None = None):
@@ -521,7 +829,7 @@ def main(argv):
     if a.cmd == "resume":
         print(json.dumps({"track": a.track, "in_progress": in_progress(a.track)}, indent=1))
         return 0
-    res = set_ticket(rdir, a.name, a.status, a.evidence)
+    res = transition_ticket(rdir, a.name, a.status, a.evidence)
     print(json.dumps(res, indent=1))
     return 0 if res.get("ok") else 2
 
