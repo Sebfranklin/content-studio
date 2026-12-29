@@ -2091,6 +2091,8 @@ def test_fetched_identity_and_observed_model():
                    "missing fetched hash fails closed",
                    "a fetched hash that contradicts the landed hash fails closed",
                    "denials and quoted prompt prose are not completion evidence",
+                   "negations in any style, and quoted or backticked statements, are not evidence",
+                   "a positive completion grammar from an assistant message passes",
                    "a prompt-only mention is not model evidence",
                    "ambiguous observed generation models fail closed",
                    "observed completion message names the model and scene batch",
