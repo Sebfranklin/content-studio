@@ -2043,6 +2043,37 @@ def test_factcheck_requires_a_disposition_ledger():
         rdir3, [], reviewer="factcheck-1",
         dispositions=_disp(body3, scripture={1: ("John 3:16", "for God so loved")}))
     assert not res["ok"] and "not in that sentence" in res["error"], res
+
+    # An evidence row for an occurrence that is not in the script is rejected,
+    # once and twice (Sol pass 7, finding 1).
+    body4 = "The study surveyed 11 adults. Water is wet."
+    rdir4 = make_run(base, "run-fl4")
+    open(os.path.join(rdir4, "04_script.md"), "w").write(
+        "# 04_script.md\n\n## Spoken script\n\n" + body4 + "\n")
+    valid_rows = [
+        {"claim": "The study surveyed 11 adults.", "occurrence": "s1",
+         "source_url": "https://example.test/one", **quote},
+        {"claim": "Water is wet.", "occurrence": "s2",
+         "source_url": "https://example.test/two", **quote}]
+    unknown = {"claim": "Water is wet.", "occurrence": "s999",
+               "source_url": "https://example.test/three", **quote}
+    res = qa_gate.record_factcheck(
+        rdir4, valid_rows + [unknown], reviewer="factcheck-1",
+        dispositions=_disp(body4, facts=(1, 2)))
+    assert not res["ok"] and "s999" in res["error"], res
+    res = qa_gate.record_factcheck(
+        rdir4, valid_rows + [unknown, dict(unknown)], reviewer="factcheck-1",
+        dispositions=_disp(body4, facts=(1, 2)))
+    assert not res["ok"] and "s999" in res["error"], res
+    res = qa_gate.record_factcheck(rdir4, valid_rows, reviewer="factcheck-1",
+                                   dispositions=_disp(body4, facts=(1, 2)))
+    assert res["ok"], res
+    # The consumer rejects the same unbound row in a stored record.
+    fc = json.load(open(os.path.join(rdir4, "04_factcheck.json")))
+    fc["claims"].append(dict(unknown))
+    json.dump(fc, open(os.path.join(rdir4, "04_factcheck.json"), "w"))
+    problems = qa_gate.review_problems(rdir4)
+    assert any("s999" in p for p in problems), problems
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -2057,6 +2088,9 @@ def test_fetched_identity_and_observed_model():
                        timeout=120)
     assert p.returncode == 0, p.stdout[-600:] + p.stderr[-300:]
     for marker in ("fetched bytes that differ from the landed file fail closed",
+                   "missing fetched hash fails closed",
+                   "a fetched hash that contradicts the landed hash fails closed",
+                   "denials and quoted prompt prose are not completion evidence",
                    "a prompt-only mention is not model evidence",
                    "ambiguous observed generation models fail closed",
                    "observed completion message names the model and scene batch",

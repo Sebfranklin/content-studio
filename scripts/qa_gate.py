@@ -739,7 +739,13 @@ def disposition_problems(body, rows, dispositions):
         if not isinstance(r, dict):
             continue
         occ = str(r.get("occurrence") or "").strip()
+        if not occ:
+            problems.append("row for claim %r does not name the sentence occurrence "
+                            "(s<N>) it approves" % str(r.get("claim"))[:60])
+            continue
         if occ not in smap:
+            problems.append("evidence row names occurrence %s, which is not in the script"
+                            % occ)
             continue
         if occ in row_occs:
             problems.append("occurrence %s is covered more than once" % occ)
