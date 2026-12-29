@@ -59,8 +59,8 @@ def attachments_ok(record_path, ref):
 
 # ------------------------------------------------ provenance receipts (task 7)
 # e541 is the second film where "present in the project" was recorded as "used" (§D6),
-# and the downloader that proves attachment was bypassed (§D12). These checks bind a
-# receipt to THIS run, its project, its reference and the bytes that landed.
+# and the recorded attachment was missing (§D12). These checks bind a receipt to THIS
+# run, its project, its reference and the bytes that landed.
 RECEIPT = "flow-receipt.json"
 SCENES = "scenes/scenes.json"
 PROJECT = "flow-project.json"
@@ -219,7 +219,7 @@ def _generation_problems(doc, rdir, run_id):
              stamp(transaction.get('download_started_at')), stamp(transaction.get('downloaded_at'))]
     zip_sha = doc.get('zip_sha256') or (doc.get('download') or {}).get('zip_sha256')
     if (not os.path.isfile(transaction_path) or _sha256(transaction_path) != transaction_ref.get('sha256')
-            or transaction.get('recorded_by') != 'flow_download_zip.mjs@2' or not transaction.get('transaction_id')
+            or transaction.get('recorded_by') != 'flow_evidence.mjs@1' or not transaction.get('transaction_id')
             or transaction.get('run_id') != run_id or transaction.get('project_url') != project
             or transaction.get('lease_owner') != run_id or lease.get('owner') != run_id
             or lease.get('epoch') != transaction.get('lease_epoch')
@@ -231,7 +231,7 @@ def _generation_problems(doc, rdir, run_id):
             or any(t is None for t in times) or not start or start <= 0
             or (start is not None and times[1] is not None and times[1]-start > 6*3600)
             or any(a > b for a,b in zip(times,times[1:]) if a is not None and b is not None)):
-        problems.append('missing or invalid downloader-owned locked transaction receipt; hand-authored generation window is not proof')
+        problems.append('missing or invalid skill-recorded locked transaction receipt; hand-authored generation window is not proof')
     if not messages or any(not m['message_id'] or m['session_id'] != transaction.get('session_id')
                            or stamp(m['completed_at']) is None or start is None or end is None
                            or not start <= stamp(m['completed_at']) <= end for m in messages):
@@ -242,27 +242,27 @@ def _generation_problems(doc, rdir, run_id):
 
 
 def aggregate_receipt(rdir, model=None, reference=None):
-    """Turn the downloader's own artifacts into the receipt the gate reads.
+    """Turn skill-captured Flow artifacts into the receipt the gate reads.
 
-    It does not invent generation metadata. The downloader must record the model and
-    the attachment identity; if it does not, this refuses and says so — an honest
-    blockage beats a receipt nobody can reproduce. `model` is an assertion, not the
-    source: it has to match what the downloader recorded."""
+    It does not invent generation metadata. Captured evidence must record the model and
+    attachment identity; if either is missing, this refuses — an honest blockage beats
+    a receipt nobody can reproduce. `model` is an assertion, not the source: it has to
+    match the captured generation record."""
     run_id = os.path.basename(os.path.realpath(rdir))
     doc = _read(os.path.join(rdir, SCENES), None)
     if not isinstance(doc, dict) or not doc:
         return {"ok": False, "error": "no scenes/scenes.json to derive a receipt from"}
     problems = _generation_problems(doc, rdir, run_id)
     if str(doc.get("source") or "") not in PROVENANCE_SOURCES:
-        problems.append("scenes.json source %r is not a downloader output (%s)"
+        problems.append("scenes.json source %r is not an accepted Flow evidence source (%s)"
                         % (doc.get("source"), ", ".join(sorted(PROVENANCE_SOURCES))))
     if doc.get("run_id") and str(doc.get("run_id")) != run_id:
         problems.append("scenes.json belongs to run %r, not %r" % (doc.get("run_id"), run_id))
     generation = doc.get("generation") if isinstance(doc.get("generation"), dict) else {}
     recorded_model = str(generation.get("model") or "")
     if not recorded_model:
-        problems.append("scenes.json records no generation model: the downloader does not "
-                        "emit it, so the model cannot be proven from the record")
+        problems.append("scenes.json records no generation model, so the model cannot be proven "
+                        "from the captured record")
     elif model and str(model) != recorded_model:
         problems.append("argued model %r does not match the recorded %r"
                         % (model, recorded_model))
@@ -271,7 +271,7 @@ def aggregate_receipt(rdir, model=None, reference=None):
     project = _read(os.path.join(rdir, PROJECT), {}) or {}
     project_url = str(doc.get("project_url") or project.get("project_url") or "")
     if not project_url:
-        problems.append("no project URL recorded by the downloader")
+        problems.append("no project URL recorded by the Flow skill")
     ref = doc.get("reference_upload") if isinstance(doc.get("reference_upload"), dict) else {}
     ref_path = str(ref.get("path") or "")
     ref_sha = str(ref.get("sha256") or "")
@@ -289,7 +289,7 @@ def aggregate_receipt(rdir, model=None, reference=None):
             problems.append("attached reference hash does not match the requested file")
     zip_sha = str(doc.get("zip_sha256") or "")
     if str(doc.get("source") or "") != "flow-url" and not re.fullmatch(r"[0-9a-f]{64}", zip_sha):
-        problems.append("the downloader records no zip hash: the fetched source cannot be "
+        problems.append("the Flow skill record has no zip hash: the fetched source cannot be "
                         "identified")
     rows, missing = [], []
     for r in doc.get("scenes") or []:
@@ -438,7 +438,7 @@ def run_provenance_problems(rdir, brief=None):
         gen_model = str(generation.get("model") or "")
         if not gen_model:
             problems.append("receipt records no generation model: provenance cannot be "
-                            "proven from the downloader's own record")
+                            "proven from the captured Flow record")
         elif gen_model != str(receipt.get("model") or ""):
             problems.append("receipt model %r disagrees with the recorded generation %r"
                             % (receipt.get("model"), gen_model))

@@ -559,40 +559,6 @@ def test_lease_is_taken_once_under_concurrency():
         shutil.rmtree(base, ignore_errors=True)
 
 
-def test_flow_download_selftest_and_lease_refusal():
-    """The downloader maps scenes AND refuses to click without its own lease."""
-    node = shutil.which("node")
-    mjs = "/data/home/.agents/skills/google-flow/flow_download_zip.mjs"
-    if not (node and os.path.isfile(mjs)):
-        print("  (skipped: no node or no flow_download_zip.mjs)")
-        return
-    p = subprocess.run([node, mjs, "--selftest"], capture_output=True, text=True, timeout=120)
-    assert p.returncode == 0, p.stdout[-600:] + p.stderr[-300:]
-    m = re.search(r"(\d+)/(\d+) passed", p.stdout)
-    assert m and m.group(1) == m.group(2), p.stdout[-400:]
-
-    base = _dir("flow-lease")
-    run_id = "__test_lease_refusal"
-    run_dir = os.path.join(ROOT, "runs", run_id)
-    shutil.rmtree(run_dir, ignore_errors=True)
-    os.makedirs(run_dir, exist_ok=True)
-    json.dump([{"scene": 1, "start": 0, "end": 1}], open(os.path.join(run_dir, "shots.json"), "w"))
-    lease = os.path.join(base, "lease.json")
-    env = dict(os.environ, FLOW_LEASE_FILE=lease)
-    try:
-        p = subprocess.run([node, mjs, "--run-id", run_id, "--count", "1"],
-                           capture_output=True, text=True, env=env, timeout=120)
-        assert p.returncode == 1 and "no lease" in (p.stdout + p.stderr), (p.returncode, p.stderr)
-        json.dump({"owner": "another-run", "epoch": 9e9}, open(lease, "w"))
-        p = subprocess.run([node, mjs, "--run-id", run_id, "--count", "1"],
-                           capture_output=True, text=True, env=env, timeout=120)
-        assert p.returncode == 1 and "lease held by another-run" in (p.stdout + p.stderr), \
-            (p.returncode, p.stderr)
-    finally:
-        shutil.rmtree(run_dir, ignore_errors=True)
-        shutil.rmtree(base, ignore_errors=True)
-
-
 def test_notify_reads_only_the_new_log_line():
     base = _dir("notify")
     log = os.path.join(base, "notify.log")
@@ -1113,7 +1079,7 @@ def _flow_text_proof(rdir, run_id, capture, zip_sha='a'*64):
     script = """
 import fs from 'node:fs';
 import {createSelectorVerification,messagesFromCapture,parseModelEvidence}
- from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+ from '/data/home/skills-repo/skills/google-flow/scripts/flow_evidence.mjs';
 const [raw,project,artifact]=process.argv.slice(1);
 const meta=createSelectorVerification(raw,project,artifact);
 const messages=messagesFromCapture(JSON.parse(fs.readFileSync(raw)));
@@ -1123,7 +1089,7 @@ console.log(JSON.stringify({meta,messages,batch:parseModelEvidence(messages,meta
     proof=json.loads(p.stdout)
     lease=dict(owner=run_id,epoch=__import__('datetime').datetime.fromisoformat('2026-12-29T00:00:00+00:00').timestamp())
     lease_bytes=json.dumps(lease)
-    tx=dict(recorded_by='flow_download_zip.mjs@2',transaction_id='synthetic-fixture-only',
+    tx=dict(recorded_by='flow_evidence.mjs@1',transaction_id='synthetic-fixture-only',
             run_id=run_id,project_url=capture['project_url'],lease_owner=run_id,lease_epoch=lease['epoch'],
             lease_snapshot=lease_bytes,lease_sha256=__import__('hashlib').sha256(lease_bytes.encode()).hexdigest(),
             started_at='2026-12-29T00:15:00Z',download_started_at='2026-12-29T01:01:00Z',downloaded_at='2026-12-29T01:02:00Z',
@@ -1132,7 +1098,7 @@ console.log(JSON.stringify({meta,messages,batch:parseModelEvidence(messages,meta
             count=len(proof['batch']['scenes']),batch=proof['batch'])
     tx_path=os.path.join(rdir,'fixture-transaction.json')
     json.dump(tx,open(tx_path,'w'))
-    generation=dict(model=proof['batch']['model'],recorded_by='flow_download_zip.mjs@2',
+    generation=dict(model=proof['batch']['model'],recorded_by='flow_evidence.mjs@1',
                     messages=proof['messages'],batch=proof['batch'],transaction=dict(path=tx_path,sha256=ref_check._sha256(tx_path)))
     meta=dict(selector_verified=True,selectors=capture['selector'],verification=proof['meta'])
     return meta,generation
@@ -1140,7 +1106,7 @@ console.log(JSON.stringify({meta,messages,batch:parseModelEvidence(messages,meta
 
 def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
                     reference=True, receipt=True, source="flow-project-zip"):
-    """A run laid out exactly as flow_download_zip.mjs leaves it: real files on disk,
+    """A run laid out with a skill-captured Flow receipt: real files on disk,
     scenes.json with run_id/project/source and the project receipt beside it."""
     rdir = make_run(base, rid)
     ref_file = os.path.join(rdir, "ref.png")
@@ -1182,7 +1148,7 @@ def _provenance_run(base, rid="run-f", *, model="nano-banana-2.1", width=1080,
         brief = json.load(open(brief_path))
         if not reference:
             # An uploaded-but-unattached reference: the brief still asks for one, the
-            # downloader records none. The aggregator can then write a receipt that
+            # the captured record says none. The aggregator can then write a receipt that
             # says so, and the gate must refuse it against the brief.
             brief.pop("reference", None)
             json.dump(brief, open(brief_path, "w"))
@@ -1240,7 +1206,7 @@ def test_flow_receipt_gate():
     ref_check.record_meaning_check(rdir2, "PASS", reviewer="eye-1")
     assert any("512" in p for p in ref_check.run_provenance_problems(rdir2))
 
-    # The downloader must record the model and the attachment identity; when it does
+    # Captured Flow evidence must record the model and attachment identity; when it does
     # not, the gate blocks instead of letting a typed argument stand in for evidence.
     rdir7 = _provenance_run(base, "run-f7")
     doc = json.load(open(os.path.join(rdir7, "scenes", "scenes.json")))
@@ -2122,10 +2088,10 @@ def test_factcheck_requires_a_disposition_ledger():
 def test_fetched_identity_and_observed_model():
     """The landed bytes must be the fetched bytes, and the generation model must come
     from observed UI metadata, never from prompt text (Sol pass 5, findings 2-3)."""
-    versioned = "/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs"
+    versioned = "/data/home/skills-repo/skills/google-flow/scripts/flow_evidence.mjs"
     node = shutil.which("node")
     if not (node and os.path.isfile(versioned)):
-        raise AssertionError("versioned flow_download_zip.mjs missing")
+        raise AssertionError("versioned flow_evidence.mjs missing")
     p = subprocess.run([node, versioned, "--selftest"], capture_output=True, text=True,
                        timeout=120)
     assert p.returncode == 0, p.stdout[-600:] + p.stderr[-300:]
@@ -2458,7 +2424,7 @@ def test_flow_sender_and_selector_evidence_text_only():
     script = r'''
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';import assert from 'node:assert/strict';
 import {createSelectorVerification,verifyCompletionCapture,messagesFromCapture,parseModelEvidence,buildScenesDoc}
- from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+ from '/data/home/skills-repo/skills/google-flow/scripts/flow_evidence.mjs';
 const raw=JSON.parse(fs.readFileSync('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'));
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'flow-sender-text-'));let index=0;
 const digest=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
@@ -2508,7 +2474,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { captureCompletionDOM, messagesFromCapture, verifyCompletionCapture, createSelectorVerification,
   COMPLETION_SELECTOR, parseModelEvidence, buildScenesDoc }
-  from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+  from '/data/home/skills-repo/skills/google-flow/scripts/flow_evidence.mjs';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(),'flow-dom-text-'));
 let index=0;
 const fixture = JSON.parse(fs.readFileSync('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'));
@@ -2548,7 +2514,7 @@ try {
     const batch=parseModelEvidence(messages,meta).batch;
     const lease={owner:'text-only',epoch:Date.parse('2026-12-29T00:00:00Z')/1000};
     const snapshot=JSON.stringify(lease);
-    const transaction={recorded_by:'flow_download_zip.mjs@2',transaction_id:'synthetic-fixture-only',
+    const transaction={recorded_by:'flow_evidence.mjs@1',transaction_id:'synthetic-fixture-only',
       run_id:'text-only',project_url:fixture.project_url,lease_owner:lease.owner,lease_epoch:lease.epoch,
       lease_snapshot:snapshot,lease_sha256:crypto.createHash('sha256').update(snapshot).digest('hex'),
       started_at:new Date(Date.parse(capture.captured_at)-10).toISOString(),
@@ -2606,19 +2572,35 @@ try {
     assert p.returncode == 0, p.stdout + p.stderr
 
 
-def test_flow_downloader_versioned_and_fail_closed():
-    """The versioned downloader and the installed helper are the same bytes, and its
-    selftest covers the provenance fields the receipt gate requires (Sol pass 4 B)."""
-    versioned = "/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs"
-    installed = "/data/home/.agents/skills/google-flow/flow_download_zip.mjs"
-    if not (os.path.isfile(versioned) and os.path.isfile(installed)):
-        raise AssertionError("versioned or installed flow_download_zip.mjs missing")
-    assert open(versioned, "rb").read() == open(installed, "rb").read(), \
-        "installed flow_download_zip.mjs differs from the versioned source"
+def test_flow_evidence_module_is_not_a_downloader_and_skill_owns_manual_download():
+    """Flow UI steps own downloads; the evidence module only validates receipts."""
+    old_versioned = "/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs"
+    old_installed = "/data/home/.agents/skills/google-flow/flow_download_zip.mjs"
+    assert not os.path.exists(old_versioned), "versioned Flow downloader still exists"
+    assert not os.path.exists(old_installed), "installed Flow downloader still exists"
+
+    skill_paths = ["/data/home/skills-repo/skills/google-flow/SKILL.md",
+                   "/data/home/.agents/skills/google-flow/SKILL.md"]
+    for path in skill_paths:
+        text = open(path, encoding="utf-8").read()
+        assert "flow_download_zip.mjs" not in text, path + " still advertises the downloader"
+        assert "Download project" in text and "More options" in text, \
+            path + " lacks the Flow project UI download steps"
+        assert "flow_browser.sh lock" in text, path + " lacks the run lease instruction"
+        assert "flow_evidence.mjs" in text, path + " lacks the evidence-only receipt step"
+
+    versioned = "/data/home/skills-repo/skills/google-flow/scripts/flow_evidence.mjs"
+    installed = "/data/home/.agents/skills/google-flow/flow_evidence.mjs"
+    assert os.path.isfile(versioned) and os.path.isfile(installed), \
+        "versioned or installed evidence module missing"
+    code = open(versioned, encoding="utf-8").read()
+    assert open(installed, "rb").read() == open(versioned, "rb").read(), \
+        "installed flow_evidence.mjs differs from the versioned source"
+    for forbidden in ("connectOverCDP", "Browser.setDownloadBehavior", "downloadWillBegin",
+                      "node:child_process", "unzip -"):
+        assert forbidden not in code, "evidence module contains downloader operation: " + forbidden
     node = shutil.which("node")
-    if not node:
-        print("  (skipped: no node)")
-        return
+    assert node, "node is required for the evidence module self-test"
     p = subprocess.run([node, versioned, "--selftest"], capture_output=True, text=True,
                        timeout=120)
     assert p.returncode == 0, p.stdout[-600:] + p.stderr[-300:]
