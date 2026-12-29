@@ -76,6 +76,17 @@ def upload(path, k):
     return r["upload_url"]
 
 
+def span_close_to_file(words, audio_path):
+    """True when dividing start/end by 1000 lands nearer the file length (i.e. ms)."""
+    last = max(float(w.get("end") or 0) for w in words)
+    real = duration(audio_path) or 0.0
+    if not real:
+        return last > real * 50
+    as_ms = abs(last / 1000.0 - real)
+    as_s = abs(last - real)
+    return as_ms < as_s
+
+
 def words_for(audio_path, k, poll_seconds=4, timeout_seconds=600):
     url = upload(audio_path, k)
     job = _req(STT_URL, {"audio_url": url, "word_boost": []}, {"authorization": k})
@@ -84,8 +95,16 @@ def words_for(audio_path, k, poll_seconds=4, timeout_seconds=600):
     while time.time() < deadline:
         got = _req("%s/%s" % (STT_URL, tid), headers={"authorization": k})
         if got.get("status") == "completed":
-            return [{"text": w["text"], "start": w["start"] / 1000.0, "end": w["end"] / 1000.0}
-                    for w in got.get("words") or []], got.get("text", "")
+            words = got.get("words") or []
+            # AssemblyAI has shipped both ms and seconds for start/end. Decide from the
+            # data, not from a version note: whichever reading lands nearer the file's
+            # real length is the one in use.
+            if words:
+                scale = 1000.0 if span_close_to_file(words, audio_path) else 1.0
+            else:
+                scale = 1000.0
+            return [{"text": w["text"], "start": w["start"] / scale, "end": w["end"] / scale}
+                    for w in words], got.get("text", "")
         if got.get("status") == "error":
             raise SystemExit("transcription failed: " + str(got.get("error"))[:300])
         time.sleep(poll_seconds)
@@ -158,7 +177,10 @@ def main():
     if not words:
         print("transcription returned no words; captions would be empty")
         return 1
-    json.dump({"run_id": a.run_id, "audio": vo, "words": words, "text": transcript},
+    # `timing` is not decoration: run_layout converts a file it cannot date, and any
+    # word list ending past 60s is read as milliseconds and divided by 1000 again.
+    json.dump({"run_id": a.run_id, "timing": "seconds", "count": len(words),
+               "audio": vo, "words": words, "text": transcript},
               open(os.path.join(aud, "stt-words.json"), "w"), indent=1, ensure_ascii=False)
 
     secs = duration(vo)
