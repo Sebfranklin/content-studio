@@ -1579,6 +1579,19 @@ def test_reuse_does_not_refresh_remote_receipts():
     assert delivery["delivered"] is False
     assert any("URL" in p for p in delivery["problems"]), delivery["problems"]
 
+    # Changing only the pack (caption/sources/waiver) also invalidates it: the old
+    # remote verification was for different bytes.
+    rdir3, film3 = _delivery_fixture(base, "run-r3")
+    out3 = os.path.join(rdir3, "out")
+    json.dump(_good_receipt(rdir3, film3), open(os.path.join(out3, "delivery.json"), "w"))
+    open(os.path.join(rdir3, "08_caption.md"), "w").write("A different caption.\n")
+    delivery = render_video.delivery_outcome(rdir3, out3, film3, "A different caption.",
+                                            None, planned_sfx=0)
+    record3 = json.load(open(os.path.join(out3, "delivery.json")))
+    assert "page" not in record3 and "pack" not in record3, record3
+    assert delivery["delivered"] is False
+    assert any("URL" in p for p in delivery["problems"]), delivery["problems"]
+
     # Unchanged bytes keep the receipt's remote half, and it is checked against the file.
     rdir2, film2 = _delivery_fixture(base, "run-r2")
     out2 = os.path.join(rdir2, "out")
