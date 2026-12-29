@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the canonical run layout, resume, tickets, render validation and the
-402 route fallback. No paid provider is called and no browser is touched.
+402 route fallback. No paid provider is called. The Flow DOM regression uses an
+isolated headless browser with text-only HTML and all network requests blocked.
 
 Run: python3 tests/test_studio_pipeline.py
 Exit 0 all pass, 1 failure.
@@ -2316,6 +2317,58 @@ def test_sfx_requires_licence_and_cues():
     os.remove(os.path.join(rdir, "audio", "sfx", "LICENCE.txt"))
     assert [r for r in render_video.sfx_cue_rows(rdir) if r.get("ok")] == []
     shutil.rmtree(base, ignore_errors=True)
+
+
+def test_flow_completion_dom_contract_text_only():
+    """Real DOM collector against sanitized live text, without media or networking."""
+    script = r'''
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { chromium } from '/data/home/drex-browser/node_modules/playwright-core/index.mjs';
+import { collectCompletionMessages, COMPLETION_SELECTOR, parseModelEvidence, buildScenesDoc }
+  from '/data/home/skills-repo/skills/google-flow/scripts/flow_download_zip.mjs';
+const fixture = JSON.parse(fs.readFileSync('/data/home/skills-repo/skills/google-flow/scripts/flow_completion_dom.fixture.json'));
+const escape = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const wrap = (body, role = 'agent') => `<div class="message-row ${role}-row"><flow-chat-bubble><div class="agent-bubble"><div class="agent-message-content"><flow-a2ui-message-renderer><a2ui-surface><a2ui-column><section class="align-stretch distribute-start"><flow-a2ui-text><flow-markdown-content><div class="markdown-container">${body}</div></flow-markdown-content></flow-a2ui-text></section></a2ui-column></a2ui-surface></flow-a2ui-message-renderer></div></div></flow-chat-bubble></div>`;
+const browser = await chromium.launch({executablePath: '/usr/bin/chromium', headless: true, args: ['--no-sandbox']});
+try {
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(fixture.completion_paragraphs.map(t => wrap(`<p>${escape(t)}</p><ol><li>omitted</li></ol><p>Follow-up omitted</p>`)).join(''));
+  const messages = await page.evaluate(collectCompletionMessages, COMPLETION_SELECTOR);
+  assert.deepEqual(messages, fixture.completion_paragraphs.map(text => ({role:'assistant', text})));
+  const parsed = parseModelEvidence(messages);
+  assert.equal(parsed.batch.model, 'nano-banana-2.1');
+  assert.deepEqual(parsed.batch.scenes, Array.from({length:24}, (_,i)=>i+1));
+  const row = {scene:1, sha256:'b'.repeat(64), width:1, height:1, flow_src:'https://example.test/opaque=s0', fetched:{ok:true, matches_landed:true, sha256:'b'.repeat(64)}};
+  const result = {projectUrl:fixture.project_url, count:1, zipSha:'a'.repeat(64), rows:[row], transcript:messages};
+  assert.equal(buildScenesDoc({runId:'text-only', result}).ok, true);
+  const positive = 'Generated scenes 1-24 with Nano Banana 3.';
+  for (const body of [
+    wrap(`<p>${positive}</p>`, 'user'),
+    wrap(`<p><code>${positive}</code></p>`),
+    wrap(`<blockquote><p>${positive}</p></blockquote>`),
+    wrap(`<p>No images were made. ${positive}</p>`),
+    wrap(`<p>The prompt says &#96;${positive}&#96;</p>`),
+    wrap(`<p>Scenes 1-24 weren’t generated with Nano Banana 3.</p>`),
+    wrap(`<p>The prompt says &quot;'${positive}'&quot;</p>`),
+    `<div class="completion-message">${positive}</div>`,
+  ]) {
+    await page.setContent(body);
+    const transcript = await page.evaluate(collectCompletionMessages, COMPLETION_SELECTOR);
+    assert.equal(parseModelEvidence(transcript).batch, null, body);
+    assert.equal(buildScenesDoc({runId:'text-only', result:{...result, transcript}}).ok, false, body);
+  }
+  for (const role of ['user', 'assistant-quoted', 'model', 'agent'])
+    assert.equal(parseModelEvidence([{role, text:positive}]).batch, null);
+  for (const text of ['Generated scenes 24-1 with Nano Banana 3.', 'Generated scenes 0-24 with Nano Banana 3.'])
+    assert.equal(parseModelEvidence([{role:'assistant', text}]).batch, null);
+  console.log('PASS live text DOM fixture, exact batches, origin and quoted/negative parser+builder regressions');
+} finally { await browser.close(); }
+'''
+    p = subprocess.run(["node", "--input-type=module", "-e", script],
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stdout + p.stderr
 
 
 def test_flow_downloader_versioned_and_fail_closed():
