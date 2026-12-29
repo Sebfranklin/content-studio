@@ -213,8 +213,20 @@ def _candidates(rdir: str, kind: str):
     return out
 
 
+def _atomic_copy(src: str, dest: str) -> None:
+    """Land a legacy file at its canonical path in one rename, never half-written."""
+    tmp = dest + ".partial"
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dest)
+
+
 def normalize(rdir: str, copy_legacy: bool = True) -> dict:
     """Copy legacy artefacts into the canonical paths. Never deletes a legacy file.
+
+    Two phases: every candidate is read and every conflict found BEFORE a single
+    file is written, then the copies land atomically. A conflicting voice take
+    used to be discovered after shots.json had already been copied, which left a
+    half-migrated run that looked canonical.
 
     Returns {ok, actions[], conflicts[], layout, missing[]}. A conflicting copy
     (two different files that would land on the same canonical path) is rejected
@@ -223,14 +235,14 @@ def normalize(rdir: str, copy_legacy: bool = True) -> dict:
     rdir = os.path.realpath(rdir)
     if not os.path.isdir(rdir):
         return {"ok": False, "error": "run dir not found", "conflicts": []}
-    actions, conflicts, missing = [], [], []
-    os.makedirs(os.path.join(rdir, "audio"), exist_ok=True)
-    os.makedirs(os.path.join(rdir, "scenes"), exist_ok=True)
+    conflicts = []
 
+    # ---------------------------------------------------------------- plan
     # 1. shots.json: copy the one legacy file; two different ones is a conflict.
     canon_shots = os.path.join(rdir, SHOTS)
-    cands = _candidates(rdir, "shots")
+    shots_src = None
     if not os.path.isfile(canon_shots):
+        cands = _candidates(rdir, "shots")
         if len(cands) > 1:
             hashes = {c: _sha(os.path.join(rdir, c)) for c in cands}
             if len(set(hashes.values())) > 1:
@@ -239,15 +251,13 @@ def normalize(rdir: str, copy_legacy: bool = True) -> dict:
             else:
                 cands = cands[:1]
         if len(cands) == 1:
-            shutil.copy2(os.path.join(rdir, cands[0]), canon_shots)
-            actions.append({"from": cands[0], "to": SHOTS, "what": "shots"})
-    if not os.path.isfile(canon_shots):
-        missing.append(SHOTS)
+            shots_src = cands[0]
 
     # 2. audio/vo-final.mp3
     canon_voice = os.path.join(rdir, VOICE)
-    cands = _candidates(rdir, "voice")
-    if not os.path.isfile(canon_voice) and cands:
+    voice_src = None
+    if not os.path.isfile(canon_voice):
+        cands = _candidates(rdir, "voice")
         if len(cands) > 1:
             hashes = {c: _sha(os.path.join(rdir, c)) for c in cands}
             if len(set(hashes.values())) > 1:
@@ -255,29 +265,44 @@ def normalize(rdir: str, copy_legacy: bool = True) -> dict:
                                   "why": "two different voice takes; keep the delivered one"})
                 cands = []
         if len(cands) == 1:
-            shutil.copy2(os.path.join(rdir, cands[0]), canon_voice)
-            actions.append({"from": cands[0], "to": VOICE, "what": "voice"})
+            voice_src = cands[0]
+
+    # 3. audio/stt-words.json: the transcript is validated here, not after a copy.
+    canon_words = os.path.join(rdir, WORDS)
+    source = _candidates(rdir, "words")
+    source = source[0] if source else None
+    canon = None
+    if source:
+        try:
+            canon = canonical_words(read_json(os.path.join(rdir, source), None))
+        except Exception as e:
+            conflicts.append({"target": WORDS, "copies": [source], "why": str(e)})
+
+    # Nothing has been written yet: a conflict leaves the run exactly as it was.
+    if conflicts:
+        return {"ok": False, "conflicts": conflicts, "actions": [],
+                "missing": [], "layout": "blocked"}
+
+    # --------------------------------------------------------------- write
+    actions, missing = [], []
+    os.makedirs(os.path.join(rdir, "audio"), exist_ok=True)
+    os.makedirs(os.path.join(rdir, "scenes"), exist_ok=True)
+
+    if shots_src:
+        _atomic_copy(os.path.join(rdir, shots_src), canon_shots)
+        actions.append({"from": shots_src, "to": SHOTS, "what": "shots"})
+    if not os.path.isfile(canon_shots):
+        missing.append(SHOTS)
+
+    if voice_src:
+        _atomic_copy(os.path.join(rdir, voice_src), canon_voice)
+        actions.append({"from": voice_src, "to": VOICE, "what": "voice"})
     if not os.path.isfile(canon_voice):
         missing.append(VOICE)
 
-    # 3. audio/stt-words.json, written in canonical shape. A legacy file already
-    #    at this path is kept beside it under legacy/ before it is rewritten.
-    canon_words = os.path.join(rdir, WORDS)
-    source = None
-    for rel in _candidates(rdir, "words"):
-        source = rel
-        break
-    if conflicts:
-        return {"ok": False, "conflicts": conflicts, "actions": actions,
-                "missing": missing, "layout": "blocked"}
+    # A legacy file already at the canonical path is kept beside it under legacy/
+    # before it is rewritten.
     if source:
-        raw = read_json(os.path.join(rdir, source), None)
-        try:
-            canon = canonical_words(raw)
-        except Exception as e:
-            conflicts.append({"target": WORDS, "copies": [source], "why": str(e)})
-            return {"ok": False, "conflicts": conflicts, "actions": actions,
-                    "missing": missing, "layout": "blocked"}
         current = read_json(canon_words, None)
         if current != canon:
             if os.path.isfile(canon_words) and current is not None:
@@ -299,7 +324,7 @@ def normalize(rdir: str, copy_legacy: bool = True) -> dict:
         missing.append(SCENES)
     os.makedirs(os.path.join(rdir, OUTDIR), exist_ok=True)
 
-    return {"ok": not conflicts, "actions": actions, "conflicts": conflicts,
+    return {"ok": True, "actions": actions, "conflicts": [],
             "missing": missing, "layout": "canonical" if not missing else "partial",
             "run_dir": rdir, "at": now_iso()}
 

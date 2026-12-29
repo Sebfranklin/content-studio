@@ -379,6 +379,42 @@ def encode_hevc(src, dest, max_mb, audio=None):
     return p.returncode, data
 
 
+def check_delivery(path, voice_dur, max_mb=25.0, require_hevc=True):
+    """One validator for every file that could be published: a reused hevc.mp4
+    and a fresh encode get the same five answers. Returns (checks, problems) and
+    writes nothing, so the caller decides whether it is allowed to publish."""
+    problems = []
+    if not os.path.isfile(path):
+        return {"path": path}, ["no file at %s" % os.path.basename(path)]
+    try:
+        meta = probe(path)
+    except Exception as e:
+        return {"path": path}, ["cannot probe %s: %s" % (os.path.basename(path), str(e)[:120])]
+    fmt = meta.get("format") or {}
+    streams = meta.get("streams") or []
+    video = next((s for s in streams if s.get("width")), {})
+    codec = str(video.get("codec_name") or "")
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    dur = float(fmt.get("duration") or 0)
+    size = int(fmt.get("size") or os.path.getsize(path))
+    checks = {"path": path, "codec": codec, "has_audio": has_audio,
+              "duration": round(dur, 2), "width": video.get("width"),
+              "height": video.get("height"), "size_bytes": size,
+              "size_mb": round(size / 1048576.0, 2), "max_mb": max_mb,
+              "voice_seconds": round(voice_dur, 2)}
+    if require_hevc and codec != "hevc":
+        problems.append("codec %s, not hevc" % (codec or "none"))
+    if not has_audio:
+        problems.append("no audio stream")
+    if video.get("width") != W or video.get("height") != H:
+        problems.append("size %sx%s, not %dx%d" % (video.get("width"), video.get("height"), W, H))
+    if abs(dur - voice_dur) > 1.5:
+        problems.append("duration %.1fs vs voice %.1fs" % (dur, voice_dur))
+    if size > max_mb * 1048576:
+        problems.append("%.2f MB over the %.1f MB budget" % (size / 1048576.0, max_mb))
+    return checks, problems
+
+
 def write_page(out_dir, mp4_name, caption, title):
     cap_js = json.dumps(caption, ensure_ascii=False)
     html = """<!doctype html>
@@ -464,16 +500,21 @@ def main(argv):
                   .get("idea", "")[:40].lower()).strip("-") or a.run_id[-4:]
     hevc_path = os.path.join(out_dir, slug + "-hevc.mp4")
 
+    voice_dur = notes.get("voice_seconds") or duration_of(os.path.join(rdir, layout.VOICE))
+
+    # Reuse is a delivery path, so it passes the same validator as a fresh encode:
+    # an old 20 MB H.264 file must never be handed over just because it has audio.
     if a.skip_existing and os.path.isfile(hevc_path):
-        try:
-            meta = probe(hevc_path)
-            if any(s.get("codec_type") == "audio" for s in meta.get("streams", [])):
-                caption = open(os.path.join(rdir, layout.CAPTION), encoding="utf-8").read().strip()
-                write_page(out_dir, os.path.basename(hevc_path), caption, slug)
-                return j({"ok": True, "stage": "reused", "video": hevc_path,
-                          "page": os.path.join(out_dir, "index.html")})
-        except Exception:
-            pass
+        checks, problems = check_delivery(hevc_path, voice_dur, a.max_mb)
+        if not problems:
+            caption = open(os.path.join(rdir, layout.CAPTION), encoding="utf-8").read().strip()
+            write_page(out_dir, os.path.basename(hevc_path), caption, slug)
+            layout.mark_stage(rdir, "delivery", True,
+                              [os.path.basename(hevc_path),
+                               "reused, passed checks: " + json.dumps(checks)])
+            return j({"ok": True, "stage": "reused", "video": hevc_path,
+                      "page": os.path.join(out_dir, "index.html"), "output": checks})
+        notes["reuse_rejected"] = problems
 
     work = os.path.join(rdir, "work-render")
     os.makedirs(work, exist_ok=True)
@@ -495,7 +536,6 @@ def main(argv):
         layout.mark_stage(rdir, "render", True, ["%d scene clips" % n_parts,
                                                 "images validated through visual_check.py"])
 
-        voice_dur = notes.get("voice_seconds") or duration_of(os.path.join(rdir, layout.VOICE))
         audio, mix_info = mix_audio(rdir, silent, work, voice_dur, rows)
         report["audio"] = mix_info
         if mix_info.get("music") or mix_info.get("sfx"):
@@ -506,48 +546,47 @@ def main(argv):
         master = os.path.join(work, "master.mp4")
         burn_and_mux(silent, audio, ass_path, master, work)
 
-        final = master
-        enc = None
-        if not a.no_encode:
-            rc, enc = encode_hevc(master, hevc_path, a.max_mb, audio=audio)
-            report["encode"] = enc
-            final = hevc_path
-            if rc not in (0, 3) or not os.path.isfile(hevc_path):
-                raise RuntimeError("encode failed: " + json.dumps(enc)[:300])
+        # --no-encode is a debugging view of the H.264 master: nothing is published.
+        if a.no_encode:
+            checks, problems = check_delivery(master, voice_dur, a.max_mb, require_hevc=False)
+            if problems:
+                raise RuntimeError("output failed checks: " + "; ".join(problems))
+            report.update({"ok": True, "stage": "no-encode", "video": master, "page": None,
+                           "delivered": False, "output": checks,
+                           "warning": "--no-encode: H.264 master only, no delivery page"})
+            return j(report, 0)
 
-        meta = probe(final)
-        streams = meta.get("streams", [])
-        video = next((s for s in streams if s.get("width")), {})
-        has_audio = any(s.get("codec_type") == "audio" for s in streams)
-        dur = float(meta.get("format", {}).get("duration") or 0)
-        checks = {"has_audio": has_audio, "duration": round(dur, 2),
-                  "width": video.get("width"), "height": video.get("height"),
-                  "voice_seconds": round(voice_dur, 2)}
+        # Encode beside the delivery path and publish only after the same
+        # validator a reuse must pass: exact bytes, hevc, audio, size, duration.
+        staged = hevc_path + ".partial.mp4"
+        rc, enc = encode_hevc(master, staged, a.max_mb, audio=audio)
+        report["encode"] = enc
+        if rc not in (0, 3) or not os.path.isfile(staged):
+            raise RuntimeError("encode failed: " + json.dumps(enc)[:300])
+        checks, problems = check_delivery(staged, voice_dur, a.max_mb)
         report["output"] = checks
-        bad = []
-        if not has_audio:
-            bad.append("no audio stream")
-        if abs(dur - voice_dur) > 1.5:
-            bad.append("duration %.1fs vs voice %.1fs" % (dur, voice_dur))
-        if video.get("width") != W or video.get("height") != H:
-            bad.append("size %sx%s" % (video.get("width"), video.get("height")))
-        if bad:
-            raise RuntimeError("output failed checks: " + "; ".join(bad))
+        if problems:
+            try:
+                os.remove(staged)
+            except OSError:
+                pass
+            over = any("budget" in p for p in problems)
+            report.update({"ok": False, "errors": problems, "over_budget": over})
+            if not a.keep_work:
+                shutil.rmtree(work, ignore_errors=True)
+            return j(report, 3 if over else 1)
+        os.replace(staged, hevc_path)
 
         caption = open(os.path.join(rdir, layout.CAPTION), encoding="utf-8").read().strip()
-        write_page(out_dir, os.path.basename(final), caption, slug)
-        report.update({"ok": True, "video": final, "page": os.path.join(out_dir, "index.html"),
-                       "size_mb": (enc or {}).get("size_mb")})
+        write_page(out_dir, os.path.basename(hevc_path), caption, slug)
+        report.update({"ok": True, "video": hevc_path, "page": os.path.join(out_dir, "index.html"),
+                       "delivered": True, "size_mb": checks.get("size_mb")})
         layout.mark_stage(rdir, "delivery", True,
-                          [os.path.basename(final),
+                          [os.path.basename(hevc_path),
                            "page written after checks: " + json.dumps(checks)])
-        over = bool(enc and enc.get("over_budget"))
-        if over:
-            report["over_budget"] = True
-            report["warning"] = "over %s MB budget: %s MB" % (a.max_mb, enc.get("size_mb"))
         if not a.keep_work:
             shutil.rmtree(work, ignore_errors=True)
-        return j(report, 3 if over else 0)
+        return j(report, 0)
     except Exception as e:
         report.update({"ok": False, "error": str(e)[:600]})
         if not a.keep_work:

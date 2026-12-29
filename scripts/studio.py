@@ -22,7 +22,7 @@ A driving agent (any model, any harness) can supply every piece of thinking with
 --external-* and run the whole flow with --no-llm: studio.py then writes nothing
 itself and only enforces the brief, the research, QA, history and render gates.
 """
-import argparse, re
+import argparse, re, uuid
 import design_html, json, os, shutil, subprocess, sys
 from datetime import datetime, timezone, timedelta
 
@@ -757,14 +757,17 @@ def notify_once(msg, timeout=60):
     """Send a reminder and prove delivery from the lines THIS call appended.
 
     notify-done.sh always exits 0 for hook safety, so the exit code proves
-    nothing and an older success line in notify.log would be a false positive.
-    The offset is taken before the call and only the new bytes are read after it
-    has returned. Returns (sent, warning).
+    nothing, an older success line in notify.log would be a false positive, and
+    so would any 200 appended by another process during the call. So every call
+    carries its own ID: it is handed to the notifier in NOTIFY_ID, logged on the
+    line with the channel, and only a line naming this ID, the content bot and
+    http=200 counts as delivered. Returns (sent, warning).
     """
     notify = (os.environ.get("NOTIFY_DONE_SH")
               or os.path.expanduser("~/your-setup/scripts/checks/notify-done.sh"))
     log_path = os.environ.get("NOTIFY_LOG") or os.path.expanduser("~/.dsh/agent/notify.log")
-    env = dict(os.environ); env["NOTIFY_BOT"] = "content"
+    nid = "cs-" + uuid.uuid4().hex[:16]
+    env = dict(os.environ); env["NOTIFY_BOT"] = "content"; env["NOTIFY_ID"] = nid
     try:
         before = os.path.getsize(log_path) if os.path.exists(log_path) else 0
         proc = subprocess.run(["bash", notify, msg], timeout=timeout, env=env,
@@ -775,7 +778,9 @@ def notify_once(msg, timeout=60):
                 f.seek(before)
                 new = f.read().decode(errors="replace")
         lines = [l for l in new.splitlines() if l.strip()]
-        ok = [l for l in lines if "http=200" in l and "bot=" in l]
+        ok = [l for l in lines
+              if ("id=" + nid) in l and "bot=TELEGRAM_CONTENT_BOT_TOKEN" in l
+              and "http=200" in l]
         if ok:
             return True, ""
         why = lines[-1][:140] if lines else "no new notify.log line (exit %s)" % proc.returncode

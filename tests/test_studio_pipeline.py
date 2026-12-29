@@ -140,6 +140,32 @@ def test_conflicting_copies_rejected():
     shutil.rmtree(base, ignore_errors=True)
 
 
+def test_normalize_finds_every_conflict_before_it_writes():
+    """A voice conflict used to be found after shots.json was already copied."""
+    base = _dir("late-conflict")
+    rdir = make_run(base, "run-z", shots=None, words=None, voice=False)
+    # one clean legacy shots file (it would be copied first under the old order)
+    json.dump([{"shot": 1, "start": 0, "end": 1}], open(os.path.join(rdir, "shots-pre.json"), "w"))
+    # and two different voice takes further down the list
+    os.makedirs(os.path.join(rdir, "shorts"), exist_ok=True)
+    _make_mp3(os.path.join(rdir, "shorts", "tts_fast.mp3"), duration=1)
+    _make_mp3(os.path.join(rdir, "shorts", "tts_emotional.mp3"), duration=2)
+    # and a transcript that cannot be normalised
+    json.dump({"nonsense": True}, open(os.path.join(rdir, "shorts", "tts_words_fast.json"), "w"))
+    res = rl.normalize(rdir)
+    assert not res["ok"], res
+    targets = {c["target"] for c in res["conflicts"]}
+    assert rl.VOICE in targets and rl.WORDS in targets, res["conflicts"]
+    # Not one file landed: no shots.json, no vo-final.mp3, no half-written temp.
+    assert not os.path.isfile(os.path.join(rdir, rl.SHOTS)), "shots.json was copied"
+    assert not os.path.isfile(os.path.join(rdir, rl.VOICE)), "vo-final.mp3 was copied"
+    assert not [f for f in os.listdir(rdir) if f.endswith(".partial")], os.listdir(rdir)
+    # And the legacy files are untouched, as always.
+    assert os.path.isfile(os.path.join(rdir, "shots-pre.json"))
+    assert os.path.isfile(os.path.join(rdir, "shorts", "tts_fast.mp3"))
+    shutil.rmtree(base, ignore_errors=True)
+
+
 def test_import_is_idempotent():
     base = _dir("idem")
     rdir = make_run(base, "run-y", shots=[{"scene": 1, "start": 0, "end": 1}],
@@ -331,6 +357,156 @@ def test_validate_only_cli_exit_codes():
     shutil.rmtree(base, ignore_errors=True)
 
 
+def test_check_delivery_is_the_one_validator_for_both_paths():
+    """A reused file and a fresh encode get the same five answers."""
+    good = {"format": {"duration": "4.6", "size": str(10 * 1048576)},
+            "streams": [{"codec_type": "video", "codec_name": "hevc",
+                          "width": 1080, "height": 1920},
+                         {"codec_type": "audio"}]}
+    base = _dir("delivery")
+    f = os.path.join(base, "out.mp4")
+    open(f, "wb").write(b"x" * 100)
+    orig = render_video.probe
+    try:
+        render_video.probe = lambda p: good
+        checks, problems = render_video.check_delivery(f, 4.6, 25.0)
+        assert not problems and checks["codec"] == "hevc" and checks["has_audio"], (checks, problems)
+
+        # Every rule is a fact about the file, and each one alone blocks delivery.
+        bad = {"format": {"duration": "9.0", "size": str(30 * 1048576)},
+               "streams": [{"codec_type": "video", "codec_name": "h264",
+                             "width": 720, "height": 1280}]}
+        render_video.probe = lambda p: bad
+        _, problems = render_video.check_delivery(f, 4.6, 25.0)
+        for needle in ("not hevc", "no audio stream", "size 720x1280",
+                       "duration 9.0s", "over the 25.0 MB budget"):
+            assert any(needle in p for p in problems), (needle, problems)
+
+        # 25 MB is the ceiling, in bytes: 25.0 MB passes, one byte more does not.
+        exact = dict(good, format={"duration": "4.6", "size": str(25 * 1048576)})
+        render_video.probe = lambda p: exact
+        assert not render_video.check_delivery(f, 4.6, 25.0)[1]
+        over = dict(good, format={"duration": "4.6", "size": str(25 * 1048576 + 1)})
+        render_video.probe = lambda p: over
+        assert render_video.check_delivery(f, 4.6, 25.0)[1]
+
+        # An unreadable file is a problem, never a silent pass.
+        def boom(p):
+            raise RuntimeError("ffprobe failed")
+        render_video.probe = boom
+        assert render_video.check_delivery(f, 4.6, 25.0)[1]
+    finally:
+        render_video.probe = orig
+    assert render_video.check_delivery(os.path.join(base, "nope.mp4"), 4.6)[1]
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def test_notify_requires_its_own_id():
+    """A 200 appended by anything else during the call is not this delivery."""
+    base = _dir("notify-id")
+    log = os.path.join(base, "notify.log")
+    open(log, "w").write("2026-01-01T00:00:00Z channel=telegram bot=TELEGRAM_CONTENT_BOT_TOKEN http=200 id=old msg=x\n")
+
+    def stub(name, body):
+        p = os.path.join(base, name)
+        open(p, "w").write("#!/usr/bin/env bash\n" + body + "\n")
+        os.chmod(p, 0o755)
+        return p
+
+    good = stub("good.sh", 'echo "$(date -Is) channel=telegram bot=TELEGRAM_CONTENT_BOT_TOKEN http=200 id=$NOTIFY_ID msg=x" >> "$NOTIFY_LOG"')
+    # A success that does not carry this call's id: another run, or a stray append.
+    foreign = stub("foreign.sh", 'echo "$(date -Is) channel=telegram bot=TELEGRAM_CONTENT_BOT_TOKEN http=200 id=cs-someoneelse msg=x" >> "$NOTIFY_LOG"')
+    noid = stub("noid.sh", 'echo "$(date -Is) channel=telegram bot=TELEGRAM_CONTENT_BOT_TOKEN http=200 msg=x" >> "$NOTIFY_LOG"')
+    # The wrong bot (the formal chat) and a non-200 are not the content reminder.
+    wrongbot = stub("wrongbot.sh", 'echo "$(date -Is) channel=telegram bot=TELEGRAM_BOT_TOKEN http=200 id=$NOTIFY_ID msg=x" >> "$NOTIFY_LOG"')
+    http500 = stub("http500.sh", 'echo "$(date -Is) channel=telegram bot=TELEGRAM_CONTENT_BOT_TOKEN http=500 id=$NOTIFY_ID msg=x" >> "$NOTIFY_LOG"')
+    os.environ["NOTIFY_LOG"] = log
+    try:
+        for script, why in ((foreign, "not delivered"), (noid, "not delivered"),
+                            (wrongbot, "not delivered"), (http500, "http=500")):
+            os.environ["NOTIFY_DONE_SH"] = script
+            sent, warn = studio.notify_once("x")
+            assert not sent and why in warn, (script, sent, warn)
+        os.environ["NOTIFY_DONE_SH"] = good
+        sent, warn = studio.notify_once("x")
+        assert sent and not warn, (sent, warn)
+        # The same stub twice must prove each call its own id, not the earlier line.
+        sent, warn = studio.notify_once("x")
+        assert sent and not warn, (sent, warn)
+    finally:
+        os.environ.pop("NOTIFY_LOG", None)
+        os.environ.pop("NOTIFY_DONE_SH", None)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_lease_is_taken_once_under_concurrency():
+    """Twelve runs that all read "free" must not all write the lease."""
+    script = "/data/home/.agents/skills/google-flow/flow_browser.sh"
+    if not (shutil.which("flock") and os.path.isfile(script)):
+        print("  (skipped: no flock or no flow_browser.sh)")
+        return
+    base = _dir("lease")
+    env = dict(os.environ, FLOW_STATE_DIR=base, FLOW_CDP_PORT="9321")
+    try:
+        procs = [subprocess.Popen(["bash", script, "lock", "--owner", "run%d" % i],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, env=env) for i in range(1, 13)]
+        results = [(p.wait(timeout=120), p.communicate()[0]) for p in procs]
+        winners = [(i + 1, out) for i, (rc, out) in enumerate(results) if rc == 0]
+        assert len(winners) == 1, [w for w in results if w[0] == 0]
+        owner = "run%d" % winners[0][0]
+        lease = json.load(open(os.path.join(base, "google-flow-browser-9321.lease")))
+        assert lease["owner"] == owner, lease
+
+        other = "run99"
+        p = subprocess.run(["bash", script, "lock", "--owner", other],
+                           capture_output=True, text=True, env=env)
+        assert p.returncode == 1 and "lease held by" in p.stdout, (p.returncode, p.stdout)
+        # Release under the same lock, and only the owner may release.
+        p = subprocess.run(["bash", script, "unlock", "--owner", other],
+                           capture_output=True, text=True, env=env)
+        assert p.returncode == 1 and "refusing" in p.stdout, (p.returncode, p.stdout)
+        p = subprocess.run(["bash", script, "unlock", "--owner", owner],
+                           capture_output=True, text=True, env=env)
+        assert p.returncode == 0, (p.returncode, p.stdout)
+        assert not os.path.exists(os.path.join(base, "google-flow-browser-9321.lease"))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_flow_download_selftest_and_lease_refusal():
+    """The downloader maps scenes AND refuses to click without its own lease."""
+    node = shutil.which("node")
+    mjs = "/data/home/.agents/skills/google-flow/flow_download_zip.mjs"
+    if not (node and os.path.isfile(mjs)):
+        print("  (skipped: no node or no flow_download_zip.mjs)")
+        return
+    p = subprocess.run([node, mjs, "--selftest"], capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stdout[-600:] + p.stderr[-300:]
+    assert "13/13 passed" in p.stdout, p.stdout[-400:]
+
+    base = _dir("flow-lease")
+    run_id = "__test_lease_refusal"
+    run_dir = os.path.join(ROOT, "runs", run_id)
+    shutil.rmtree(run_dir, ignore_errors=True)
+    os.makedirs(run_dir, exist_ok=True)
+    json.dump([{"scene": 1, "start": 0, "end": 1}], open(os.path.join(run_dir, "shots.json"), "w"))
+    lease = os.path.join(base, "lease.json")
+    env = dict(os.environ, FLOW_LEASE_FILE=lease)
+    try:
+        p = subprocess.run([node, mjs, "--run-id", run_id, "--count", "1"],
+                           capture_output=True, text=True, env=env, timeout=120)
+        assert p.returncode == 1 and "no lease" in (p.stdout + p.stderr), (p.returncode, p.stderr)
+        json.dump({"owner": "another-run", "epoch": 9e9}, open(lease, "w"))
+        p = subprocess.run([node, mjs, "--run-id", run_id, "--count", "1"],
+                           capture_output=True, text=True, env=env, timeout=120)
+        assert p.returncode == 1 and "lease held by another-run" in (p.stdout + p.stderr), \
+            (p.returncode, p.stderr)
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_notify_reads_only_the_new_log_line():
     base = _dir("notify")
     log = os.path.join(base, "notify.log")
@@ -339,7 +515,8 @@ def test_notify_reads_only_the_new_log_line():
     silent = os.path.join(base, "silent.sh")
     open(silent, "w").write("#!/usr/bin/env bash\nexit 0\n")
     good = os.path.join(base, "good.sh")
-    open(good, "w").write("#!/usr/bin/env bash\necho \"$(date -Is) bot=TELEGRAM_CONTENT_BOT_TOKEN http=200\" >> \"$NOTIFY_LOG\"\n")
+    # The notifier logs the caller's id on the same line (notify-done.sh NOTIFY_ID).
+    open(good, "w").write("#!/usr/bin/env bash\necho \"$(date -Is) bot=TELEGRAM_CONTENT_BOT_TOKEN http=200 id=$NOTIFY_ID\" >> \"$NOTIFY_LOG\"\n")
     bad = os.path.join(base, "bad.sh")
     open(bad, "w").write("#!/usr/bin/env bash\necho \"$(date -Is) bot=TELEGRAM_CONTENT_BOT_TOKEN http=500\" >> \"$NOTIFY_LOG\"\n")
     for p in (silent, good, bad):
@@ -408,6 +585,42 @@ def test_render_video_end_to_end():
                             rid, "--max-mb", "25"], capture_output=True, text=True, timeout=600)
         assert q.returncode == 2, q.stdout[-400:]
         assert not os.path.isfile(os.path.join(real, "out", "index.html"))
+
+        # --no-encode is a debugging view of the master: no delivery page, ever.
+        open(os.path.join(real, "08_caption.md"), "w").write("E2E caption. #test")
+        n = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "render_video.py"),
+                            rid, "--no-encode"], capture_output=True, text=True, timeout=600)
+        o = json.loads(n.stdout)
+        assert n.returncode == 0 and o["delivered"] is False and o["page"] is None, o
+        assert not os.path.isfile(os.path.join(real, "out", "index.html")), o
+
+        # Over budget is a failure: exit 3, no page, no half-published file.
+        n = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "render_video.py"),
+                            rid, "--max-mb", "0.0001"], capture_output=True, text=True, timeout=600)
+        o = json.loads(n.stdout)
+        assert n.returncode == 3 and not o["ok"] and o["over_budget"], o
+        assert not os.path.isfile(os.path.join(real, "out", "index.html")), o
+        assert not [f for f in os.listdir(os.path.join(real, "out")) if f.endswith(".partial.mp4")]
+
+        # A reused file must pass the same validator: an H.264 file with no audio
+        # sitting at the delivery path is re-encoded, never handed over.
+        good_hevc = os.path.join(real, "out", "e2e-film-hevc.mp4")
+        assert os.path.isfile(good_hevc), os.listdir(os.path.join(real, "out"))
+        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "color=c=red:s=320x240:d=1", "-c:v", "libx264", good_hevc],
+                       check=False)
+        n = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "render_video.py"),
+                            rid, "--skip-existing"], capture_output=True, text=True, timeout=600)
+        o = json.loads(n.stdout)
+        assert n.returncode == 0 and o["ok"] and o.get("stage") != "reused", o
+        assert o["output"]["codec"] == "hevc" and o["output"]["has_audio"], o
+        assert os.path.isfile(os.path.join(real, "out", "index.html")), o
+
+        # ... and a good file is still reused without a re-render.
+        n = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "render_video.py"),
+                            rid, "--skip-existing"], capture_output=True, text=True, timeout=600)
+        o = json.loads(n.stdout)
+        assert n.returncode == 0 and o.get("stage") == "reused", o
     finally:
         shutil.rmtree(real, ignore_errors=True)
         shutil.rmtree(base, ignore_errors=True)
