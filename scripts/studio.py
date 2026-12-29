@@ -560,10 +560,15 @@ def cmd_draft(args):
         rc, qa = run_script("qa_gate.py", qa_cmd, 300)
         if qa.get("passed"):
             approve_spoken(rdir)
-        mark(rdir, "draft", bool(qa.get("passed")),
-             ["04_draft.json written (external)", "qa passed=%s" % bool(qa.get("passed"))])
-        return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "external": True,
-                    "draft": draft_obj, "qa": qa}, 0 if qa.get("passed") else 1)
+        # The external lane is a documented command path, so it passes the same gate:
+        # platform QA alone does not close ticket 04 (§D3).
+        ready, blockers = draft_gate(rdir, qa)
+        mark(rdir, "draft", ready,
+             ["04_draft.json written (external)", "qa passed=%s" % bool(qa.get("passed"))]
+             + (["blocked: " + b for b in blockers[:3]] if blockers else []))
+        return out({"ok": ready, "run_id": args.run_id, "external": True,
+                    "draft": draft_obj, "qa": qa, "draft_blockers": blockers},
+                   0 if ready else 1)
     hs = hooks.get("hooks") or []
     try:
         idx = int(args.hook)
@@ -872,6 +877,7 @@ def cmd_status(args):
     paths = layout.canonical_paths(rdir)
     missing = [k for k, p in paths.items() if k != "out" and not os.path.exists(p)]
     import qa_gate
+    layout.repair_stage(rdir)   # a marker left 'pending' by a crash is reconciled here
     return out({"ok": True, "run_id": args.run_id, "stage": layout.stage_of(rdir),
                 "marker": layout.stage_status(rdir),
                 "tickets": layout.ticket_states(rdir),

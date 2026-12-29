@@ -401,19 +401,23 @@ def lineage_problems(rdir):
     notes["script_sha256"] = cur["script"]
     notes["tts_sha256"] = cur["tts"]
     qa_path = os.path.join(rdir, QA)
-    qa = {}
+    qa = None
     if os.path.isfile(qa_path):
         try:
-            qa = json.load(open(qa_path, encoding="utf-8")) or {}
+            qa = json.load(open(qa_path, encoding="utf-8"))
         except Exception:
+            qa = None
+        if not isinstance(qa, dict) or not qa:
+            problems.append("05_qa.json is empty or unreadable: that is not an approval")
             qa = {}
     else:
         problems.append("no 05_qa.json: the spoken script has no recorded approval (lineage missing)")
-    if qa and qa.get("passed") is not True:
+    if isinstance(qa, dict) and qa.get("passed") is not True:
         problems.append("05_qa.json has not passed: no approved spoken body to track")
     problems.extend(draft_script_problems(rdir))
-    rec = qa.get("lineage") if isinstance(qa.get("lineage"), dict) else {}
-    if qa and not rec:
+    rec = qa.get("lineage") if isinstance(qa, dict) and isinstance(
+        qa.get("lineage"), dict) else {}
+    if not rec:
         problems.append("05_qa.json holds no script/TTS/voice/STT lineage record")
     for key, label in LINEAGE_FIELDS:
         if not cur.get(key):
@@ -649,13 +653,34 @@ def record_factcheck(rdir, claims, reviewer):
         if _norm_claim(claim) not in _norm_claim(body):
             problems.append("claim %r does not appear in the spoken script" % claim[:60])
         rows.append({"claim": claim, "source_url": url,
-                     "kind": str(c.get("kind") or "fact")})
+                     "kind": str(c.get("kind") or "fact"),
+                     "source_quote": str(c.get("source_quote")
+                                         or c.get("quoted_snippet") or "")[:400],
+                     "retrieved_at": str(c.get("retrieved_at") or "")})
     if not rows:
         return {"ok": False, "error": "no claims: a fact-check with nothing checked is not a record"}
     have = {_norm_claim(r["claim"]) for r in rows}
     for ref in scripture_refs(body):
         if not any(_norm_claim(ref) in h for h in have):
             problems.append("scripture reference %r is not covered by a fact-check row" % ref)
+    # Every number the audience hears needs a row that names it: a claim about "the
+    # hook" does not check 2,075 or 11 percent (§D3, R7).
+    covered_nums = set()
+    for r in rows:
+        covered_nums.update(number_tokens(r["claim"]))
+    unchecked = [n for n in number_tokens(body) if n not in covered_nums]
+    if unchecked:
+        problems.append("number(s) in the script have no fact-check row: "
+                        + ", ".join(sorted(set(unchecked))[:6]))
+    # An "opened" source is evidenced by what the reviewer read, not by a URL shape.
+    for r in claims or []:
+        quote = str((r or {}).get("source_quote") or (r or {}).get("quoted_snippet") or "")
+        if len(quote.strip()) < 20:
+            problems.append("claim %r has no quoted snippet read off the source"
+                            % str((r or {}).get("claim"))[:50])
+        if not str((r or {}).get("retrieved_at") or "").strip():
+            problems.append("claim %r records no retrieval time"
+                            % str((r or {}).get("claim"))[:50])
     if problems:
         return {"ok": False, "error": "; ".join(problems[:4])}
     write_json(os.path.join(rdir, FACTCHECK_FILE),
@@ -722,6 +747,21 @@ def review_problems(rdir):
         elif body_now and not all(_norm_claim(c.get("claim")) in _norm_claim(body_now)
                                   for c in rows):
             problems.append("fact-check record contains a claim that is not in the script")
+        if body_now:
+            covered = set()
+            for c in rows:
+                covered.update(number_tokens(c.get("claim")))
+            missing = [n for n in number_tokens(body_now) if n not in covered]
+            if missing:
+                problems.append("fact-check record leaves script number(s) unchecked: "
+                                + ", ".join(sorted(set(missing))[:6]))
+        for c in rows:
+            if len(str(c.get("source_quote") or "").strip()) < 20:
+                problems.append("fact-check claim %r has no quoted source snippet"
+                                % str(c.get("claim"))[:50])
+            if not str(c.get("retrieved_at") or "").strip():
+                problems.append("fact-check claim %r records no retrieval time"
+                                % str(c.get("claim"))[:50])
         covered = {_norm_claim(c.get("claim")) for c in rows}
         for ref in scripture_refs(body_now):
             if not any(_norm_claim(ref) in c for c in covered):

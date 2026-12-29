@@ -5,10 +5,14 @@ Usage:
   flow_receipt.py --run-id RUN_ID --model nano-banana-2.1 [--reference assets/personal/stickman-ref.png]
 
 Why: flow_download_zip.mjs writes scenes/scenes.json and flow-project.json, which carry
-the project and the file names but no dimensions, hashes or model. The render gate needs
-a receipt bound to THIS run, its project and the bytes that landed, so this reads the
-downloader's own artifacts and the files on disk and writes flow-receipt.json.
-It invents nothing: a missing file, a wrong run or an unapproved model is refused.
+the project and the file names but no dimensions, hashes or generation record. The render
+gate needs a receipt bound to THIS run, its project, its reference and the bytes that
+landed, so this reads the downloader's own artifacts and the files on disk and writes
+flow-receipt.json.
+
+It invents nothing. The model is an ASSERTION compared against what the downloader
+recorded in scenes.json.generation; if the downloader records no model, this refuses and
+that refusal is the honest blocker (the installed downloader does not emit one yet).
 
 Exit codes: 0 receipt written, 2 refused (nothing written), 3 bad arguments.
 """
@@ -28,9 +32,9 @@ import run_layout  # noqa: E402
 def main(argv):
     ap = argparse.ArgumentParser(description="write flow-receipt.json from the downloader artifacts")
     ap.add_argument("--run-id", required=True)
-    ap.add_argument("--model", required=True,
-                    help="the model recorded at generation time: " +
-                         ", ".join(sorted(ref_check.APPROVED_MODELS)))
+    ap.add_argument("--model", default="",
+                    help="assert the model used; must match scenes.json.generation.model "
+                         "(approved: " + ", ".join(sorted(ref_check.APPROVED_MODELS)) + ")")
     ap.add_argument("--reference", default="", help="reference image actually attached")
     a = ap.parse_args(argv)
     rdir = os.path.join(run_layout.RUNS, a.run_id)

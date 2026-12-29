@@ -662,8 +662,8 @@ def mix_audio(rdir, silent, work, voice_dur, rows):
     'six files at six shot starts' let an unscheduled file pass as a cue (§D7)."""
     voice = os.path.join(rdir, layout.VOICE)
     music = licensed_files(rdir, "music")
-    cue_rows = [r for r in sfx_cue_rows(rdir) if r.get("ok")]
-    sfx = [r["path"] for r in cue_rows] if cue_rows else licensed_files(rdir, "sfx")
+    cue_rows = [r for r in sfx_cue_rows(rdir, voice_dur) if r.get("ok")]
+    sfx = [r["path"] for r in cue_rows]   # no cue sheet row, no effect
     if not music and not sfx:
         return voice, {"music": 0, "sfx": 0, "note": "no licensed music/SFX found; voice only"}
 
@@ -678,8 +678,8 @@ def mix_audio(rdir, silent, work, voice_dur, rows):
                        % (idx, max(0.5, voice_dur - 1.2)))
         mix_labels.append("[music]")
         idx += 1
-    for k, f in enumerate(sfx[:6]):
-        start = cue_rows[k]["start"] if cue_rows else rows[min(k, len(rows) - 1)]["start"]
+    for k, f in enumerate(sfx):
+        start = cue_rows[k]["start"]
         cmd += ["-i", f]
         filters.append("[%d:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                        "volume=0.35,adelay=%d|%d[sfx%d]" % (idx, int(start * 1000),
@@ -693,8 +693,10 @@ def mix_audio(rdir, silent, work, voice_dur, rows):
     cmd += ["-filter_complex", ";".join(filters), "-map", "[aout]",
             "-t", "%.3f" % voice_dur, "-ar", "48000", "-ac", "2", mixed]
     run(cmd, timeout=1200)
-    return mixed, {"music": len(music), "sfx": len(sfx[:6]),
-                   "sfx_cues": len(cue_rows), "voice": 1}
+    return mixed, {"music": len(music), "sfx": len(sfx),
+                   "sfx_cues": len(cue_rows), "voice": 1,
+                   "sfx_rejected": [r["why"] for r in sfx_cue_rows(rdir, voice_dur)
+                                    if not r.get("ok")][:6]}
 
 
 # ------------------------------------------------------------------- assemble
@@ -827,47 +829,6 @@ def _escape(s):
     return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-def record_delivery(rdir, receipt_path):
-    """Publish happens elsewhere (here-now); this closes the ticket on the receipt.
-
-    The ticket is written from the checks, never from the claim: a blank URL, a missing
-    pack or fallback, a non-200 or a hash that no longer matches the file all leave
-    ticket 11 BLOCKED (§D9)."""
-    out_dir = os.path.join(rdir, "out")
-    record = layout.read_json(receipt_path, None)
-    if not isinstance(record, dict):
-        res = layout.set_ticket(rdir, "11-qa-delivery.md", "BLOCKED",
-                                ["delivery receipt unreadable or missing"], note="no receipt")
-        return {"ok": False, "stage": "delivery", "ticket": res,
-                "errors": ["delivery receipt unreadable: " + str(receipt_path)]}
-    video = record.get("video_path") or ""
-    if not video:
-        cand = [os.path.join(out_dir, n) for n in os.listdir(out_dir)
-                if n.endswith("-hevc.mp4")] if os.path.isdir(out_dir) else []
-        video = cand[0] if cand else ""
-    pack_path = record.get("pack_path") or ""
-    problems = delivery_receipt_problems(record, video_path=video or None,
-                                         pack_path=pack_path or None)
-    layout.atomic_write_json(os.path.join(out_dir, "delivery.json"), record)
-    if problems:
-        res = layout.set_ticket(rdir, "11-qa-delivery.md", "BLOCKED",
-                                problems[:6], note="delivery receipt incomplete")
-        layout.set_stage(rdir, "delivery", "blocked", problems[:6])
-        return {"ok": False, "stage": "delivery", "ticket": res, "errors": problems}
-    res = layout.mark_stage(rdir, "delivery", True,
-                            [record.get("url", ""), "page+pack+fallback HTTP 200",
-                             "video sha256 " + str(record.get("video_sha256"))])
-    # After publication the board records the final confirmation; if it has not, the
-    # run is not handed over as finished.
-    after = layout.post_publish_problems(rdir) if res.get("ok") else []
-    if after:
-        layout.set_ticket(rdir, "12-critic-review.md", "BLOCKED", after[:4],
-                          note="final delivery confirmation outstanding")
-    return {"ok": bool(res.get("ok")) and not after, "stage": "delivery",
-            "url": record.get("url"), "ticket": res,
-            "errors": (res.get("problems") or []) + after}
-
-
 # ------------------------------------------------------------------- delivery
 # One delivery path (§D9): a film, a pack, a page that links both plus a fallback,
 # and a receipt the publisher writes. Nothing here invents permission: the preview
@@ -892,10 +853,20 @@ LICENCE_NAME = re.compile(r"(?i)^(licence|license)")
 
 
 def _sfx_licence(rdir, path, row):
-    """A cue is licensed when it names a licence, or a LICENCE file sits beside it."""
+    """A cue is licensed when its licence record RESOLVES: a URL or a real file.
+
+    A nonempty string used to count; '/missing/licence.txt' is not a licence (§D7)."""
     named = str(row.get("licence") or row.get("license") or "").strip()
     if named:
-        return named
+        if re.match(r"^https://\S+\.\S+", named):
+            return named
+        cands = [named] if os.path.isabs(named) else [
+            os.path.join(rdir, named), os.path.join(rdir, "audio", "sfx", named),
+            os.path.join(os.path.dirname(path), named)]
+        for cand in cands:
+            if os.path.isfile(cand):
+                return cand
+        return ""
     d = os.path.dirname(path)
     if os.path.isdir(d):
         for name in os.listdir(d):
@@ -904,14 +875,19 @@ def _sfx_licence(rdir, path, row):
     return ""
 
 
-def sfx_cue_rows(rdir):
-    """The authored cue sheet: file, start time and licence, checked against disk.
+def sfx_cue_rows(rdir, voice_seconds=None):
+    """The authored cue sheet: file, time inside the film, and a licence that exists.
 
     Counting audio files as cues is what let an unlicensed, unscheduled .wav pass as
-    '1 licensed timed cue' (§D7)."""
+    '1 licensed timed cue'; a cue past the end of the film is not a cue either (§D7)."""
     doc = layout.read_json(os.path.join(rdir, SFX_CUES), None)
     if not doc:
         return []
+    if voice_seconds is None:
+        try:
+            voice_seconds = duration_of(os.path.join(rdir, layout.VOICE))
+        except Exception:
+            voice_seconds = None
     rows_in = doc if isinstance(doc, list) else doc.get("cues") or []
     rows = []
     for r in rows_in:
@@ -924,8 +900,14 @@ def sfx_cue_rows(rdir):
         except (TypeError, ValueError):
             start = None
         licence = _sfx_licence(rdir, path, r)
-        ok = bool(name and os.path.isfile(path) and licence and start is not None and start >= 0)
-        rows.append({**r, "path": path, "start": start, "licence": licence, "ok": ok})
+        in_film = start is not None and start >= 0 and (
+            voice_seconds is None or start < float(voice_seconds))
+        ok = bool(name and os.path.isfile(path) and licence and in_film)
+        rows.append({**r, "path": path, "start": start, "licence": licence,
+                     "ok": ok, "why": "" if ok else (
+                         "no file" if not (name and os.path.isfile(path)) else
+                         "no resolvable licence" if not licence else
+                         "cue start outside the film")})
     return rows
 
 
@@ -977,17 +959,22 @@ def delivery_outcome(rdir, out_dir, video, caption, args, checks=None, sound=Non
     pack = prepared["pack"]
     record = layout.read_json(receipt_path, {}) or {}
     video_sha = file_sha256(video)
-    changed = bool(record.get("video_sha256")) and record["video_sha256"] != video_sha
-    if changed:
-        for key in ("url", "page", "pack_url", "fallback_url"):
+    pack_sha = pack["sha256"]
+    changed_parts = []
+    if record.get("video_sha256") and record["video_sha256"] != video_sha:
+        changed_parts.append("film")
+    if record.get("pack_sha256") and record["pack_sha256"] != pack_sha:
+        changed_parts.append("pack")
+    if changed_parts:
+        for key in ("url", "page", "pack", "fallback"):
             record.pop(key, None)
-        record["invalidated"] = ("remote verification invalidated: the local film or pack "
-                                 "changed after it was published")
+        record["invalidated"] = ("remote verification invalidated: the local %s changed "
+                                 "after it was published" % " and ".join(changed_parts))
     record.update({"run_id": os.path.basename(os.path.realpath(rdir)),
                    "video": os.path.basename(video),
                    "video_sha256": video_sha,
                    "pack_path": pack["path"],
-                   "pack_sha256": pack["sha256"],
+                   "pack_sha256": pack_sha,
                    "fallback_file": prepared["fallback"],
                    "waiver": prepared["waiver"],
                    "prepared_at": layout.now_iso()})
@@ -1030,25 +1017,32 @@ def delivery_outcome(rdir, out_dir, video, caption, args, checks=None, sound=Non
                                "file sha256 " + str(rec.get("sha256"))])
 
     # Every local asset is bound to the record; the remote half is decided by the
-    # publisher's receipt, and checked by record_delivery.
+    # publisher's receipt. This is a delivery path, so it carries the same gates as
+    # recording one: board 00-10 + 12, the run's own waiver, and the sound receipt.
     local_problems = delivery_receipt_problems(
         dict(record, url=record.get("url") or "", page=record.get("page") or {},
              pack=record.get("pack") or {}, fallback=record.get("fallback") or {}),
         video_path=video, pack_path=pack["path"], run_id=record["run_id"],
         waiver_ok=bool(prepared["waiver"]))
-    if local_problems or (sound_report and sound_report.get("problems")):
-        problems = local_problems + list((sound_report or {}).get("problems") or [])
+    local_problems.extend(layout.pre_publish_problems(rdir))
+    if not prepared["waiver"]:
+        local_problems.append("no preview-copy waiver recorded for this run: "
+                              "the decision belongs to this run, not another one")
+    if sound_report and sound_report.get("problems"):
+        local_problems.extend(sound_report["problems"])
+    if local_problems:
         layout.set_ticket(rdir, "11-qa-delivery.md", "BLOCKED",
                           ["local page prepared, not a delivery: " + os.path.basename(video)]
-                          + problems[:4], note="delivery receipt incomplete")
-        layout.set_stage(rdir, "delivery", "blocked", problems[:4])
-        return {"delivered": False, "problems": problems, "pack": pack,
+                          + local_problems[:4], note="delivery receipt incomplete")
+        layout.set_stage(rdir, "delivery", "blocked", local_problems[:4])
+        return {"delivered": False, "problems": local_problems, "pack": pack,
                 "sound": sound_report}
     res = layout.mark_stage(rdir, "delivery", True,
                             [record["url"], "page+pack+fallback HTTP 200",
                              "video sha256 " + record["video_sha256"]])
-    return {"delivered": bool(res.get("ok")), "problems": [], "pack": pack,
-            "sound": sound_report, "ticket": res}
+    after = layout.post_publish_problems(rdir) if res.get("ok") else []
+    return {"delivered": bool(res.get("ok")) and not after, "problems": after,
+            "pack": pack, "sound": sound_report, "ticket": res}
 
 
 def record_delivery(rdir, receipt_path):
@@ -1083,8 +1077,10 @@ def record_delivery(rdir, receipt_path):
     problems.extend(layout.pre_publish_problems(rdir))
     if video and os.path.isfile(video):
         problems.extend(sound_receipt_problems(rdir, video, planned_sfx_count(rdir)))
+    waiver = run_waiver(rdir)
     problems.extend(delivery_receipt_problems(
-        record, video_path=video or None, pack_path=pack_path or None, run_id=run_id))
+        record, video_path=video or None, pack_path=pack_path or None, run_id=run_id,
+        waiver_ok=bool(waiver) and str(record.get("waiver") or "").strip() == waiver))
     layout.atomic_write_json(os.path.join(out_dir, "delivery.json"), record)
     if problems:
         res = layout.set_ticket(rdir, "11-qa-delivery.md", "BLOCKED",
@@ -1105,6 +1101,65 @@ def record_delivery(rdir, receipt_path):
             "errors": (res.get("problems") or []) + after}
 
 
+HERE_NOW = os.path.expanduser("~/your-setup/scripts/deploy/here-now.mjs")
+
+
+def publish(rdir, out_dir, video, publisher=None, status_fn=None):
+    """Publish the prepared page and pack through here-now, then verify it.
+
+    Nothing is published unless the pre-publication gate passes, and the receipt is
+    built from what the publisher actually returned plus live HTTP checks, so ticket 11
+    can only close on a URL that exists (§D9)."""
+    problems = layout.pre_publish_problems(rdir)
+    waiver = run_waiver(rdir)
+    if not waiver:
+        problems.append("no preview-copy waiver recorded for this run")
+    if problems:
+        for name in ("11-qa-delivery.md",):
+            layout.set_ticket(rdir, name, "BLOCKED", problems[:5],
+                              note="publication refused by prerequisites")
+        layout.set_stage(rdir, "delivery", "blocked", problems[:5])
+        return {"ok": False, "stage": "delivery", "errors": problems}
+    page = os.path.join(out_dir, "index.html")
+    if not os.path.isfile(page):
+        return {"ok": False, "errors": ["no page to publish at " + page]}
+    if publisher is None:
+        if not os.path.isfile(HERE_NOW):
+            return {"ok": False, "errors": ["here-now publisher missing: " + HERE_NOW]}
+        p = subprocess.run(["node", HERE_NOW, "publish", out_dir],
+                           capture_output=True, text=True, timeout=600)
+        if p.returncode != 0:
+            return {"ok": False, "errors": ["here-now failed: " + (p.stderr or p.stdout)[-300:]]}
+        try:
+            published = json.loads(p.stdout.strip().splitlines()[-1])
+        except Exception:
+            return {"ok": False, "errors": ["here-now returned no JSON URL"]}
+    else:
+        published = publisher(out_dir)
+    record = {"run_id": os.path.basename(os.path.realpath(rdir)),
+              "url": str(published.get("url") or ""),
+              "page": {"url": str(published.get("page") or published.get("url") or ""),
+                       "http": published.get("page_http") or 0},
+              "pack": {"url": str(published.get("pack") or ""),
+                       "http": published.get("pack_http") or 0},
+              "fallback": {"url": str(published.get("fallback") or ""),
+                           "http": published.get("fallback_http") or 0},
+              "video_path": video, "video_sha256": file_sha256(video),
+              "pack_path": published.get("pack_path") or "",
+              "pack_sha256": file_sha256(published["pack_path"])
+              if published.get("pack_path") and os.path.isfile(published["pack_path"]) else "",
+              "waiver": waiver,
+              "verified_at": layout.now_iso()}
+    # Verify live before the receipt is written: a recorded 200 we did not just see is
+    # not a verification.
+    status_fn = status_fn or http_status
+    for key in ("page", "pack", "fallback"):
+        url = record[key]["url"]
+        record[key]["http"] = status_fn(url) if url else 0
+    layout.atomic_write_json(os.path.join(out_dir, "delivery.json"), record)
+    return record_delivery(rdir, os.path.join(out_dir, "delivery.json"))
+
+
 # ------------------------------------------------------------------------ main
 
 def main(argv):
@@ -1116,6 +1171,8 @@ def main(argv):
     ap.add_argument("--no-encode", action="store_true", help="keep the H.264 master only (debugging)")
     ap.add_argument("--skip-existing", action="store_true", help="reuse out/*-hevc.mp4 if it still passes")
     ap.add_argument("--keep-work", action="store_true")
+    ap.add_argument("--publish", action="store_true",
+                    help="prepare, publish through here-now and record the verified receipt")
     ap.add_argument("--record-delivery", default="",
                     help="JSON receipt from the publisher (page/pack/fallback URLs, HTTP codes, "
                          "hashes); closes ticket 11 only when every check passes")
@@ -1128,6 +1185,7 @@ def main(argv):
     if not os.path.isdir(rdir):
         return j({"ok": False, "error": "run not found: " + a.run_id}, 2)
 
+    layout.repair_stage(rdir)
     norm = layout.normalize(rdir)
     if norm.get("conflicts"):
         return j({"ok": False, "stage": "normalize", "error": "conflicting legacy copies",
@@ -1160,6 +1218,9 @@ def main(argv):
         checks, problems = check_delivery(hevc_path, voice_dur, a.max_mb)
         if not problems:
             caption = open(os.path.join(rdir, layout.CAPTION), encoding="utf-8").read().strip()
+            if a.publish:
+                prepared = prepare_delivery(rdir, out_dir, hevc_path, caption)
+                return j(publish(rdir, out_dir, hevc_path), 0)
             delivery = delivery_outcome(rdir, out_dir, hevc_path, caption, a,
                                         planned_sfx=planned_sfx_count(rdir))
             return j({"ok": True, "stage": "reused", "video": hevc_path,
@@ -1235,7 +1296,10 @@ def main(argv):
         os.replace(staged, hevc_path)
 
         caption = open(os.path.join(rdir, layout.CAPTION), encoding="utf-8").read().strip()
-        cue_count = len([r for r in sfx_cue_rows(rdir) if r.get("ok")])
+        if a.publish:
+            prepare_delivery(rdir, out_dir, hevc_path, caption, fallback=master)
+            return j(publish(rdir, out_dir, hevc_path), 0)
+        cue_count = mix_info.get("sfx", 0)
         delivery = delivery_outcome(rdir, out_dir, hevc_path, caption, a,
                                     checks=checks,
                                     fallback=master,

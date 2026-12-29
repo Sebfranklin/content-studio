@@ -507,7 +507,7 @@ def set_ticket(rdir: str, name: str, status: str, evidence=None, note: str = "")
         stamp = f"{now_iso()} · {status}" + (f" · {note}" if note else "")
         block = "\n".join([stamp] + ["- " + e for e in evidence]
                           + ["- Critic verdict: " + verdict]) + "\n"
-        history = re.findall(r"(?m)^- (?:Review|Verdict) history:.*$", new)
+        history = re.findall(r"(?m)^- (?:(?:Review|Verdict) history|Review note):.*$", new)
         head = re.search(r"(?m)^## Evidence\s*$", new)
         if head:
             new = new[:head.end()] + "\n" + block
@@ -617,8 +617,16 @@ def repair_stage(rdir: str) -> dict:
 def pre_publish_problems(rdir: str) -> list:
     """Before publishing: tickets 00-10 are finished and 12 has reviewed the prepared
     local artifacts. Ticket 11 is deliberately NOT in this list: it can only close
-    after the remote check, so requiring it here would be a circular wait."""
-    return ticket_problems(rdir, TICKETS[:11] + ["12-critic-review.md"])
+    after the remote check, so requiring it here would be a circular wait.
+
+    The board records the prepared review in its evidence; the final confirmation is a
+    second line written after publication (post_publish_problems)."""
+    problems = ticket_problems(rdir, TICKETS[:11] + ["12-critic-review.md"])
+    q = ticket_path(rdir, "12-critic-review.md")
+    if os.path.isfile(q) and "prepared review" not in open(q, encoding="utf-8").read().lower():
+        problems.append("ticket 12-critic-review.md records no prepared review of the local "
+                        "artifacts (evidence must start 'prepared review:')")
+    return problems
 
 
 def post_publish_problems(rdir: str) -> list:
@@ -688,8 +696,14 @@ def delivered(rdir: str) -> bool:
         return False
     text = open(p, encoding="utf-8").read()
     t = parse_ticket(text)
-    return t["status"] == "DONE" and bool(re.search(r"https://\S+", text)) \
-        and bool(re.search(r"\b200\b", text))
+    if not (t["status"] == "DONE" and re.search(r"https://\S+", text)
+            and re.search(r"\b200\b", text)):
+        return False
+    # ... and the board must have recorded the final confirmation, not just a prepared
+    # review of the local files.
+    q = ticket_path(rdir, "12-critic-review.md")
+    board = open(q, encoding="utf-8").read() if os.path.isfile(q) else ""
+    return parse_ticket(board)["status"] == "DONE" and "final delivery" in board.lower()
 
 
 def in_progress(track: str, max_age_hours: float = 12.0, runs_dir: str | None = None):

@@ -101,13 +101,13 @@ def scenes_digest(rdir):
     return _sha256(path) if os.path.isfile(path) else ""
 
 
-def aggregate_receipt(rdir, model, reference=None):
+def aggregate_receipt(rdir, model=None, reference=None):
     """Turn the downloader's own artifacts into the receipt the gate reads.
 
-    The downloader writes scenes/scenes.json and flow-project.json; neither carries a
-    model, dimensions or landed hashes. This derives those from the files on disk and
-    the recorded project, so the honest producer can satisfy the gate without anyone
-    typing hashes by hand. It refuses when the artifacts do not belong to this run."""
+    It does not invent generation metadata. The downloader must record the model and
+    the attachment identity; if it does not, this refuses and says so — an honest
+    blockage beats a receipt nobody can reproduce. `model` is an assertion, not the
+    source: it has to match what the downloader recorded."""
     run_id = os.path.basename(os.path.realpath(rdir))
     doc = _read(os.path.join(rdir, SCENES), None)
     if not isinstance(doc, dict) or not doc:
@@ -118,12 +118,26 @@ def aggregate_receipt(rdir, model, reference=None):
                         % (doc.get("source"), ", ".join(sorted(PROVENANCE_SOURCES))))
     if doc.get("run_id") and str(doc.get("run_id")) != run_id:
         problems.append("scenes.json belongs to run %r, not %r" % (doc.get("run_id"), run_id))
+    generation = doc.get("generation") if isinstance(doc.get("generation"), dict) else {}
+    recorded_model = str(generation.get("model") or "")
+    if not recorded_model:
+        problems.append("scenes.json records no generation model: the downloader does not "
+                        "emit it, so the model cannot be proven from the record")
+    elif model and str(model) != recorded_model:
+        problems.append("argued model %r does not match the recorded %r"
+                        % (model, recorded_model))
+    if not str(generation.get("recorded_by") or "").strip():
+        problems.append("scenes.json does not say which producer recorded the generation")
     project = _read(os.path.join(rdir, PROJECT), {}) or {}
     project_url = str(doc.get("project_url") or project.get("project_url") or "")
     if not project_url:
         problems.append("no project URL recorded by the downloader")
-    if model not in APPROVED_MODELS:
-        problems.append("model %r is not an approved Flow model" % model)
+    ref = doc.get("reference_upload") if isinstance(doc.get("reference_upload"), dict) else {}
+    ref_path = str(ref.get("path") or "")
+    ref_sha = str(ref.get("sha256") or "")
+    if ref.get("ok") and not (ref_path and re.fullmatch(r"[0-9a-f]{64}", ref_sha)):
+        problems.append("reference is marked attached without a path and sha256: uploaded "
+                        "is not attached, and an attachment needs an identity")
     rows, missing = [], []
     for r in doc.get("scenes") or []:
         if not isinstance(r, dict):
@@ -135,28 +149,27 @@ def aggregate_receipt(rdir, model, reference=None):
             continue
         w, h = _probe_size(path)
         rows.append({"scene": r.get("scene"), "file": rel, "sha256": _sha256(path),
-                     "width": w, "height": h})
+                     "width": w, "height": h, "flow_src": r.get("flow_src") or ""})
     if missing:
         problems.append("scenes.json names file(s) that are not on disk: " + ", ".join(missing[:4]))
     if not rows:
         problems.append("no landed scene files to bind")
-    ref = doc.get("reference_upload") or {}
-    ref_info = {"ok": bool(ref.get("ok")) if isinstance(ref, dict) else False}
-    if reference and os.path.isfile(reference):
-        ref_info["path"] = reference
-        ref_info["sha256"] = _sha256(reference)
     if problems:
-        return {"ok": False, "error": "; ".join(problems[:5]), "problems": problems}
-    receipt = {"run_id": run_id, "source": doc.get("source"), "model": model,
+        return {"ok": False, "error": "; ".join(problems[:6]), "problems": problems}
+    receipt = {"run_id": run_id, "source": doc.get("source"),
+               "model": recorded_model, "generation": generation,
                "project_id": project_url, "project_url": project_url,
                "download": {"ok": True, "zip_bytes": int(doc.get("zip_bytes") or 0),
                             "scenes_json_sha256": scenes_digest(rdir)},
-               "reference_upload": ref_info, "scenes": rows,
+               "reference_upload": {"ok": bool(ref.get("ok")), "path": ref_path,
+                                    "sha256": ref_sha},
+               "scenes": rows,
                "at": __import__("datetime").datetime.now(
                    __import__("datetime").timezone.utc).isoformat(timespec="seconds")}
     with open(os.path.join(rdir, RECEIPT), "w", encoding="utf-8") as f:
         json.dump(receipt, f, indent=1)
-    return {"ok": True, "receipt": RECEIPT, "scenes": len(rows)}
+    return {"ok": True, "receipt": RECEIPT, "scenes": len(rows),
+            "model": recorded_model}
 
 
 def meaning_check_problems(rdir, brief=None):
@@ -203,12 +216,13 @@ def run_provenance_problems(rdir, brief=None):
     doc = _read(os.path.join(rdir, SCENES), None)
     if not isinstance(doc, dict) or not doc.get("scenes"):
         return []  # no pictures recorded: nothing to prove
-    rows = [r for r in doc.get("scenes") or [] if isinstance(r, dict)]
+    rows_in = [r for r in doc.get("scenes") or [] if isinstance(r, dict)]
+    wants_ref = _ref_required(rdir, brief)
     is_flow = (str(doc.get("source") or "") in PROVENANCE_SOURCES
                or any(r.get("flow_src") or r.get("flow_filename") or r.get("model")
-                      for r in rows))
-    if not is_flow:
-        return []  # a locally-made picture set has no Flow download to prove
+                      for r in rows_in))
+    if not is_flow and not wants_ref:
+        return []  # a locally-made picture set with no reference claim has no Flow receipt
     run_id = os.path.basename(os.path.realpath(rdir))
     problems = []
     receipt = _read(os.path.join(rdir, RECEIPT), None)
@@ -222,24 +236,30 @@ def run_provenance_problems(rdir, brief=None):
                             % (receipt.get("run_id"), run_id))
         if not (receipt.get("download") or {}).get("ok"):
             problems.append("Flow receipt records no completed download")
-        if not str(receipt.get("project_id") or "").strip():
-            problems.append("receipt names no Flow project")
         if str((receipt.get("download") or {}).get("scenes_json_sha256") or "") != scenes_digest(rdir):
             problems.append("receipt is not bound to the current scenes.json (digest mismatch)")
+        generation = receipt.get("generation") if isinstance(
+            receipt.get("generation"), dict) else {}
+        if not str(generation.get("model") or ""):
+            problems.append("receipt records no generation model: provenance cannot be "
+                            "proven from the downloader's own record")
+        if not str(generation.get("recorded_by") or "").strip():
+            problems.append("receipt does not say which producer recorded the generation")
         up = receipt.get("reference_upload") or {}
-        if _ref_required(rdir, brief) and not up.get("ok"):
-            problems.append("reference image is not recorded as attached: no reference_upload.ok")
-        if up.get("ok") and up.get("sha256"):
-            ref_path = str(brief.get("reference") or up.get("path") or "")
-            if ref_path and os.path.isfile(ref_path) and _sha256(ref_path) != up["sha256"]:
+        if wants_ref:
+            if not up.get("ok"):
+                problems.append("reference image is not recorded as attached")
+            if not (up.get("path") and re.fullmatch(r"[0-9a-f]{64}", str(up.get("sha256") or ""))):
+                problems.append("reference attachment records no path/sha256 identity")
+            elif os.path.isfile(str(up["path"])) and _sha256(up["path"]) != up["sha256"]:
                 problems.append("reference attachment hash does not match the reference file")
+            elif not os.path.isfile(str(up["path"])):
+                problems.append("reference attachment path does not exist: " + str(up["path"]))
     if str(receipt.get("model") or "") not in APPROVED_MODELS:
         problems.append("model %r is not an approved Flow model (%s)"
                         % (receipt.get("model") or "unrecorded", ", ".join(sorted(APPROVED_MODELS))))
     landed = {str(r.get("file")): r for r in receipt.get("scenes") or [] if isinstance(r, dict)}
-    for r in doc.get("scenes") or []:
-        if not isinstance(r, dict):
-            continue
+    for r in rows_in:
         n, rel = r.get("scene") or r.get("shot") or "?", str(r.get("file") or "")
         path = os.path.join(rdir, rel)
         row = landed.get(rel)
@@ -256,9 +276,14 @@ def run_provenance_problems(rdir, brief=None):
                                 % (n, row.get("width") or 0))
             if not row.get("height"):
                 problems.append("scene %s recorded no height" % n)
-        src = str(r.get("flow_src") or "")
-        if src and "=s0" not in src and str(doc.get("source") or "") not in PROVENANCE_SOURCES:
+        src = str(r.get("flow_src") or (row or {}).get("flow_src") or "")
+        if src and "=s0" not in src:
             problems.append("scene %s URL is not the full-size =s0 fetch" % n)
+    if str(receipt.get("source") or "") == "flow-url" and \
+            not any("=s0" in str(r.get("flow_src") or "") for r in rows_in):
+        problems.append("flow-url receipt records no full-size =s0 URL for any scene")
+    if any(isinstance(r, dict) and r.get("flow_src") for r in rows_in):
+        pass  # per-scene =s0 already checked above
     problems.extend(meaning_check_problems(rdir, brief))
     return problems
 
