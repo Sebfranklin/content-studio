@@ -490,7 +490,19 @@ def send_flow_prompts(session, brief):
     lines = ["Flow Prompts · " + rid]
     lines.extend(prompts[:12])
     if "stickman" in visual:
-        lines.append("Stickman mode is ON: attach assets/personal/stickman-ref.png as reference.")
+        # A reference that is not a readable picture cannot be attached, so say that
+        # here instead of telling the agent to attach a missing path (B-48).
+        ref = os.path.join(ROOT, "assets", "personal", "stickman-ref.png")
+        try:
+            import visual_check
+            chk = visual_check.check_local_attachments([ref])
+        except Exception as e:
+            chk = {"ok": False, "bad": [{"path": ref, "why": str(e)[:100]}]}
+        if chk.get("ok"):
+            lines.append("Stickman mode is ON: attach %s as reference." % ref)
+        else:
+            why = (chk.get("bad") or [{}])[0].get("why", "unknown")
+            lines.append("Stickman mode is ON but the reference is NOT usable (%s): %s" % (why, ref))
     lines.append("Generate via the google-flow skill (local headed Chromium/CDP) and save images into runs/" + rid + "/input/.")
     send_msg("\n".join(lines)[:3800])
 

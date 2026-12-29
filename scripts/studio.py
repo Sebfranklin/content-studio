@@ -9,6 +9,9 @@ Usage:
   studio.py render RUN_ID [--ratio 1:1]
   studio.py drop RUN_ID [--reason "..."]
   studio.py posted RUN_ID
+  studio.py normalize RUN_ID
+  studio.py status RUN_ID
+  studio.py ticket RUN_ID TICKET.md OPEN|DONE|BLOCKED [--evidence "..."]
   studio.py suggest TRACK SLOT [--refresh] [--external-suggest suggestions.json]
   studio.py remind TRACK SLOT [--dry-run]
 
@@ -19,7 +22,7 @@ A driving agent (any model, any harness) can supply every piece of thinking with
 --external-* and run the whole flow with --no-llm: studio.py then writes nothing
 itself and only enforces the brief, the research, QA, history and render gates.
 """
-import argparse, re
+import argparse, re, uuid
 import design_html, json, os, shutil, subprocess, sys
 from datetime import datetime, timezone, timedelta
 
@@ -29,6 +32,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from state_lib import now_wat, today_slot_rows, read_json, write_json  # noqa: E402
 import history as hist_mod  # noqa: E402
+import run_layout as layout  # noqa: E402
 
 
 def run_script(name, args, timeout=720):
@@ -55,6 +59,15 @@ def out(obj, code=0):
 
 def fail(message, code=1):
     return out({"ok": False, "error": message}, code)
+
+
+def mark(rdir, stage, ok, evidence=None, note=""):
+    """Ticket evidence is a receipt, never a blocker: a broken ticket write must not
+    fail the stage that already worked. Returns what was written, or the error."""
+    try:
+        return layout.mark_stage(rdir, stage, ok, evidence, note)
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
 
 
 def run_dir(rid):
@@ -326,6 +339,35 @@ def cmd_new(args):
         return out({"ok": False, "blocked": True,
                     "reasons": h.get("reasons", []),
                     "duplicate_matches": h.get("duplicate_matches", [])}, 2)
+    # Resume before creating: a second run for the same work is how a retry loses
+    # its images, audio and tickets. Resuming is always an exact run id - either
+    # --resume names it, or the idea matches one open run and that one is resumed.
+    open_runs = layout.in_progress(track)
+    target = None
+    want = (getattr(args, "resume", "") or "").strip()
+    if want:
+        target = next((r for r in open_runs if r["run_id"] == want), None)
+        if not target:
+            return out({"ok": False, "error": "no in-progress run %r on %s" % (want, track),
+                        "candidates": open_runs}, 2)
+    else:
+        matches = [r for r in open_runs if layout.similar_idea(idea, r.get("idea", ""))]
+        if len(matches) > 1:
+            return out({"ok": False, "ambiguous": True,
+                        "error": "more than one open run matches this idea; pass --resume RUN_ID or drop one",
+                        "candidates": matches}, 2)
+        if len(matches) == 1:
+            target = matches[0]
+    if target:
+        rdir = os.path.join(ROOT, "runs", target["run_id"])
+        norm = layout.normalize(rdir)
+        return out({"ok": True, "resumed": True, "run_id": target["run_id"], "run_dir": rdir,
+                    "stage": target["stage"], "slot": target["slot"], "idea": target["idea"],
+                    "age_hours": target["age_hours"],
+                    "layout": {k: norm.get(k) for k in ("ok", "missing", "conflicts")},
+                    "other_open_runs": [r["run_id"] for r in open_runs
+                                        if r["run_id"] != target["run_id"]],
+                    "brief": read_json(os.path.join(rdir, "brief.json"), {})})
     import uuid
     rdir = None
     for _ in range(20):
@@ -373,6 +415,13 @@ def cmd_research(args):
     errors = facts.get("errors") or res.get("errors") or []
     mon = facts.get("monid") or {}
     ok = bool(res.get("ok")) and not errors
+    if ok:
+        layout.mark_stage(rdir, "research", True,
+                          ["02_facts.json: %d dated sources" % len(sources)],
+                          note="research validated")
+    else:
+        layout.mark_stage(rdir, "research", False, ["errors: " + str(errors)[:200]],
+                          note="research failed")
     return out({"ok": ok, "run_id": args.run_id,
                 "source_count": len(sources), "sources": sources[:6],
                 "monid": mon.get("candidates", [])[:2], "errors": errors}, 0 if ok else 1)
@@ -445,6 +494,7 @@ def cmd_hooks(args):
                    "hooks": hooks, "external": True,
                    "usage": {"model": "external", "provider": "driver"}}
         write_json(os.path.join(rdir, "03_hooks.json"), out_obj)
+        mark(rdir, "hooks", True, ["03_hooks.json: %d hooks (external)" % len(hooks)])
         return out({"ok": True, "run_id": args.run_id, "external": True, "hooks": hooks})
     fpath = os.path.join(rdir, "02_facts.json")
     facts = read_json(fpath, {}) or {}
@@ -462,6 +512,7 @@ def cmd_hooks(args):
     if not res.get("ok"):
         return fail("hook writer failed: " + str(res.get("error", ""))[:300])
     hooks = (read_json(os.path.join(rdir, "03_hooks.json"), {}) or {}).get("hooks") or []
+    mark(rdir, "hooks", True, ["03_hooks.json: %d hooks" % len(hooks)])
     return out({"ok": True, "run_id": args.run_id, "hooks": hooks})
 
 
@@ -485,6 +536,8 @@ def cmd_draft(args):
                   "--track", brief.get("track", "personal")]
         qa_cmd += ["--no-llm"] if getattr(args, "no_llm", False) else ["--auto-rewrite"]
         rc, qa = run_script("qa_gate.py", qa_cmd, 300)
+        mark(rdir, "draft", bool(qa.get("passed")),
+             ["04_draft.json written (external)", "qa passed=%s" % bool(qa.get("passed"))])
         return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "external": True,
                     "draft": draft_obj, "qa": qa}, 0 if qa.get("passed") else 1)
     hs = hooks.get("hooks") or []
@@ -513,6 +566,8 @@ def cmd_draft(args):
     rc, qa = run_script("qa_gate.py", qa_cmd, 300)
     wrap = read_json(os.path.join(rdir, "04_draft.json"), {}) or {}
     draft = wrap.get("draft", wrap) if isinstance(wrap, dict) else {}
+    mark(rdir, "draft", bool(qa.get("passed")),
+         ["04_draft.json hook %s" % idx, "qa passed=%s" % bool(qa.get("passed"))])
     return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "hook": hook,
                 "draft": draft, "qa": qa}, 0 if qa.get("passed") else 1)
 
@@ -633,6 +688,7 @@ def cmd_render(args):
             return fail("render failed: " + str(failures or res.get("error") or "")[:300], 1)
         if failures and files:
             # Partial render: surface the files but do NOT log approved/posted-made.
+            mark(rdir, "render", False, ["partial render", "; ".join(str(f)[:120] for f in failures[:3])])
             return out({"ok": False, "partial": True, "preview": preview, "run_id": args.run_id,
                         "format": fmt, "hook": chosen_hook(draft, hooks, brief), "files": files,
                         "failures": failures, "history": {}}, 1)
@@ -652,6 +708,7 @@ def cmd_render(args):
             if not res.get("ok") and not files:
                 return fail("render failed: " + str(failures or res.get("error") or "")[:300], 1)
             if failures and files:
+                mark(rdir, "render", False, ["partial render", "; ".join(str(f)[:120] for f in failures[:3])])
                 return out({"ok": False, "partial": True, "run_id": args.run_id, "format": fmt,
                             "hook": chosen_hook(draft, hooks, brief), "files": files,
                             "tweets": tweets, "failures": failures, "history": {}}, 1)
@@ -659,6 +716,10 @@ def cmd_render(args):
         return fail("unknown format: " + fmt)
     hist = {} if preview else log_once(args.run_id, brief, draft, hooks, "approved")
     set_stage(rdir, "rendered", files=files, preview=preview)
+    mark(rdir, "render", True, ["%d files" % len(files)] + [str(f) for f in files[:3]])
+    cap_path = os.path.join(rdir, "08_caption.md")
+    if os.path.isfile(cap_path) and os.path.getsize(cap_path) > 0:
+        mark(rdir, "captions", True, ["08_caption.md %d bytes" % os.path.getsize(cap_path)])
     return out({"ok": True, "preview": preview, "run_id": args.run_id, "format": fmt, "hook": chosen_hook(draft, hooks, brief),
                 "files": files, "tweets": tweets, "captions": captions(draft, track, brief),
                 "history": hist})
@@ -685,10 +746,47 @@ def cmd_posted(args):
     rc, backup = run_script("backup_and_clean.py", ["--run-id", args.run_id], 600)
     if backup.get("ok"):
         set_stage(rdir, "posted", backup_ok=True)
+        mark(rdir, "delivery", True, ["posted and backed up", "backup: " + str(backup.get("path") or backup.get("ok"))[:160]])
     else:
         set_stage(rdir, "posted_pending", backup_ok=False, backup_error=str(backup.get("error", ""))[:200])
     return out({"ok": bool(hist.get("ok")) and bool(backup.get("ok")), "run_id": args.run_id,
                 "history": hist, "backup": backup}, 0 if backup.get("ok") else 1)
+
+
+def notify_once(msg, timeout=60):
+    """Send a reminder and prove delivery from the lines THIS call appended.
+
+    notify-done.sh always exits 0 for hook safety, so the exit code proves
+    nothing, an older success line in notify.log would be a false positive, and
+    so would any 200 appended by another process during the call. So every call
+    carries its own ID: it is handed to the notifier in NOTIFY_ID, logged on the
+    line with the channel, and only a line naming this ID, the content bot and
+    http=200 counts as delivered. Returns (sent, warning).
+    """
+    notify = (os.environ.get("NOTIFY_DONE_SH")
+              or os.path.expanduser("~/your-setup/scripts/checks/notify-done.sh"))
+    log_path = os.environ.get("NOTIFY_LOG") or os.path.expanduser("~/.dsh/agent/notify.log")
+    nid = "cs-" + uuid.uuid4().hex[:16]
+    env = dict(os.environ); env["NOTIFY_BOT"] = "content"; env["NOTIFY_ID"] = nid
+    try:
+        before = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+        proc = subprocess.run(["bash", notify, msg], timeout=timeout, env=env,
+                              capture_output=True, text=True)
+        new = ""
+        if os.path.exists(log_path):
+            with open(log_path, "rb") as f:
+                f.seek(before)
+                new = f.read().decode(errors="replace")
+        lines = [l for l in new.splitlines() if l.strip()]
+        ok = [l for l in lines
+              if ("id=" + nid) in l and "bot=TELEGRAM_CONTENT_BOT_TOKEN" in l
+              and "http=200" in l]
+        if ok:
+            return True, ""
+        why = lines[-1][:140] if lines else "no new notify.log line (exit %s)" % proc.returncode
+        return False, "notify not delivered: " + why
+    except Exception as e:
+        return False, "notify failed: " + str(e)[:120]
 
 
 def cmd_remind(args):
@@ -713,25 +811,10 @@ def cmd_remind(args):
         return out({"ok": True, "sent": False, "message": msg, "suggestions": suggestions,
                     "warning": warning})
     # Content reminders MUST go to the content bot, never the formal/leads chat.
-    # Passing NOTIFY_BOT=content selects TELEGRAM_CONTENT_* in notify-done.sh.
-    notify = os.path.expanduser("~/your-setup/scripts/checks/notify-done.sh")
-    env = dict(os.environ); env["NOTIFY_BOT"] = "content"
-    try:
-        # notify-done.sh always exits 0 (hook safety); delivery truth is its log line.
-        _log = os.path.expanduser("~/.dsh/agent/notify.log")
-        _before = os.path.getsize(_log) if os.path.exists(_log) else 0
-        subprocess.run(["bash", notify, msg], timeout=40, env=env, capture_output=True, text=True)
-        _sent = False
-        if os.path.exists(_log):
-            with open(_log, "rb") as _f:
-                _f.seek(_before)
-                _new = _f.read().decode(errors="replace")
-            _sent = ("bot=TELEGRAM_CONTENT_BOT_TOKEN http=200" in _new)
-            if not _sent:
-                warning = (warning + " notify not delivered: " + _new.strip().splitlines()[-1][:120] if _new.strip() else warning + " notify produced no log").strip()
-    except Exception as _e:
-        _sent = False
-        warning = (warning + " notify failed: " + str(_e)[:120]).strip()
+    # notify_once reads only the lines this call appends to notify.log.
+    _sent, _warn = notify_once(msg)
+    if _warn:
+        warning = (warning + " " + _warn).strip()
     return out({"ok": _sent, "sent": _sent, "message": msg, "suggestions": suggestions,
                 "warning": warning})
 
@@ -758,6 +841,27 @@ def cmd_prep(args):
                 "exists": os.path.exists(digest_path), "pitches": res, "digest": text})
 
 
+def cmd_normalize(args):
+    rdir = run_dir(args.run_id)
+    res = layout.normalize(rdir)
+    return out(res, 0 if res.get("ok") else 2)
+
+
+def cmd_status(args):
+    rdir = run_dir(args.run_id)
+    paths = layout.canonical_paths(rdir)
+    missing = [k for k, p in paths.items() if k != "out" and not os.path.exists(p)]
+    return out({"ok": True, "run_id": args.run_id, "stage": layout.stage_of(rdir),
+                "tickets": layout.ticket_states(rdir), "missing": missing,
+                "canonical": {k: os.path.relpath(v, ROOT) for k, v in paths.items()}})
+
+
+def cmd_ticket(args):
+    rdir = run_dir(args.run_id)
+    res = layout.set_ticket(rdir, args.name, args.status, args.evidence or [])
+    return out(res, 0 if res.get("ok") else 2)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Chat-first social content helper")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -777,6 +881,7 @@ def main():
     p.add_argument("--style", default="", help="free-form art direction/style/colour/font direction from the user")
     p.add_argument("--ratio", default="", choices=[""] + list(design_html.RATIO_DIMS.keys()), help="output ratio; empty = use brief ratio or 1:1")
     p.add_argument("--hashtags", default="", help="hashtags for TikTok/carousel captions, e.g. '#ai #faith'")
+    p.add_argument("--resume", default="", help="resume this exact in-progress run id instead of creating one")
     p.set_defaults(fn=cmd_new)
 
     p = sub.add_parser("research")
@@ -815,6 +920,21 @@ def main():
     p = sub.add_parser("posted")
     p.add_argument("run_id")
     p.set_defaults(fn=cmd_posted)
+
+    p = sub.add_parser("normalize")
+    p.add_argument("run_id")
+    p.set_defaults(fn=cmd_normalize)
+
+    p = sub.add_parser("status")
+    p.add_argument("run_id")
+    p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("ticket")
+    p.add_argument("run_id")
+    p.add_argument("name")
+    p.add_argument("status", choices=["OPEN", "DONE", "BLOCKED"])
+    p.add_argument("--evidence", action="append", default=[])
+    p.set_defaults(fn=cmd_ticket)
 
     p = sub.add_parser("suggest")
     p.add_argument("track", choices=["personal", "trixel"])
