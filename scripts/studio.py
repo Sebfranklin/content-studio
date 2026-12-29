@@ -528,6 +528,16 @@ def approve_spoken(rdir):
     return res
 
 
+def draft_gate(rdir, qa):
+    """A draft closes only on QA AND a current script-bound critic PASS plus a bound
+    fact-check. A generic ticket PASS is not a critic verdict (§D3)."""
+    import qa_gate
+    ready, problems = qa_gate.draft_ready(rdir)
+    if not qa.get("passed"):
+        problems = ["QA did not pass"] + problems
+    return (bool(ready) and bool(qa.get("passed")), problems)
+
+
 def cmd_draft(args):
     rdir, brief, _, hooks = load_run(args.run_id)
     set_stage(rdir, "draft_started")
@@ -582,10 +592,13 @@ def cmd_draft(args):
     draft = wrap.get("draft", wrap) if isinstance(wrap, dict) else {}
     if qa.get("passed"):
         approve_spoken(rdir)
-    mark(rdir, "draft", bool(qa.get("passed")),
-         ["04_draft.json hook %s" % idx, "qa passed=%s" % bool(qa.get("passed"))])
-    return out({"ok": bool(qa.get("passed")), "run_id": args.run_id, "hook": hook,
-                "draft": draft, "qa": qa}, 0 if qa.get("passed") else 1)
+    ready, blockers = draft_gate(rdir, qa)
+    mark(rdir, "draft", ready,
+         ["04_draft.json hook %s" % idx, "qa passed=%s" % bool(qa.get("passed"))]
+         + (["blocked: " + b for b in blockers[:3]] if blockers else []))
+    return out({"ok": ready, "run_id": args.run_id, "hook": hook,
+                "draft": draft, "qa": qa, "draft_blockers": blockers},
+               0 if ready else 1)
 
 
 def set_stage(rdir, stage, **extra):
@@ -868,8 +881,9 @@ def cmd_status(args):
 
 
 def cmd_ticket(args):
+    """A manual ticket update passes the same gate and moves the stage marker with it."""
     rdir = run_dir(args.run_id)
-    res = layout.set_ticket(rdir, args.name, args.status, args.evidence or [])
+    res = layout.transition_ticket(rdir, args.name, args.status, args.evidence or [])
     return out(res, 0 if res.get("ok") else 2)
 
 

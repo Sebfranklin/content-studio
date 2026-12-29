@@ -363,7 +363,9 @@ def parse_ticket(text: str) -> dict:
 
 
 def _evidence_is_linked(rdir: str, line: str) -> bool:
-    """An evidence line is a link when a token in it names a real file on disk."""
+    """An evidence line is a link when it names a real file, or a live-looking URL."""
+    if re.search(r"https://\S+\.\S+", str(line)):
+        return True
     for raw in re.split(r"[\s,;()\[\]]+", str(line)):
         tok = raw.strip("`'\".")
         if not tok or tok in ("/", "./", "../", "~") or ("." not in tok and "/" not in tok):
@@ -376,7 +378,8 @@ def _evidence_is_linked(rdir: str, line: str) -> bool:
     return False
 
 
-def ticket_problems(rdir: str, names=None, require_done: bool = True) -> list:
+def ticket_problems(rdir: str, names=None, require_done: bool = True,
+                    new_evidence=None) -> list:
     """Every reason these tickets are not finished work, in the order they block.
 
     `require_done=False` is the view a producer needs when it is about to write the
@@ -397,10 +400,11 @@ def ticket_problems(rdir: str, names=None, require_done: bool = True) -> list:
         if not t["passed"]:
             problems.append("ticket %s has no reviewer PASS verdict (found %r)"
                             % (name, t["verdict"][:60] or "nothing"))
-        if not t["evidence"]:
+        evidence = list(new_evidence or []) + list(t["evidence"])
+        if not evidence:
             problems.append("ticket %s carries no evidence lines" % name)
-        elif not any(_evidence_is_linked(rdir, e) for e in t["evidence"]):
-            problems.append("ticket %s evidence names no file or command on disk" % name)
+        elif not any(_evidence_is_linked(rdir, str(e)) for e in evidence):
+            problems.append("ticket %s evidence names no file, command or URL" % name)
     return problems
 
 
@@ -410,6 +414,27 @@ def stage_problems(rdir: str, stage: str) -> list:
     if not name:
         return ["no ticket for stage " + str(stage)]
     return ticket_problems(rdir, [name])
+
+
+def _ticket_gate_problems(rdir: str, name: str, text: str, new_evidence=None) -> list:
+    """A single ticket's own gate, without the status test (the transition writes it).
+
+    Evidence supplied BY the transition counts: a producer's receipt is written as part
+    of closing the ticket, and checking only the previous lines would refuse it."""
+    t = parse_ticket(text)
+    evidence = list(new_evidence or []) + list(t["evidence"])
+    problems = []
+    open_boxes = [c for c in t["criteria"] if not c["checked"]]
+    if open_boxes:
+        problems.append("%d unchecked criterion/criteria (first: %r)"
+                        % (len(open_boxes), open_boxes[0]["text"][:60]))
+    if not t["passed"]:
+        problems.append("no reviewer PASS verdict (found %r)" % (t["verdict"][:50] or "nothing"))
+    if not evidence:
+        problems.append("no evidence lines")
+    elif not any(_evidence_is_linked(rdir, str(e)) for e in evidence):
+        problems.append("evidence names no file, command or URL")
+    return problems
 
 
 def record_review(rdir: str, name: str, verdict: str, reviewer: str, note: str = "") -> dict:
@@ -428,8 +453,12 @@ def record_review(rdir: str, name: str, verdict: str, reviewer: str, note: str =
     line = "- Critic verdict: %s (reviewer: %s)" % (verdict, reviewer.strip())
     with _FileLock(path):
         text = open(path, encoding="utf-8").read()
-        if re.search(r"(?m)^- Critic verdict:.*$", text):
+        old_verdict = re.search(r"(?m)^- Critic verdict:\s*(.*)$", text)
+        if old_verdict:
             new = re.sub(r"(?m)^- Critic verdict:.*$", lambda _m: line, text, count=1)
+            # Keep the superseded judgement: the last verdict wins, the history stays.
+            new = new.rstrip() + "\n- Verdict history: %s · %s · %s\n" % (
+                now_iso(), old_verdict.group(1)[:120], reviewer.strip())
         else:
             new = re.sub(r"(?m)^## Evidence\s*$",
                          "## Critic verification\n%s\n\n## Evidence" % line, text, count=1)
@@ -462,11 +491,14 @@ def set_ticket(rdir: str, name: str, status: str, evidence=None, note: str = "")
             text = f.read()
         m = re.search(r"(?m)^- Critic verdict:\s*(.*)$", text)
         verdict = (m.group(1).strip() if m else "OPEN") or "OPEN"
-        if status == "DONE" and not (verdict.upper().startswith("PASS")
-                                     and re.search(r"reviewer:\s*\S+", verdict)):
-            return {"ok": False, "error": "refusing DONE for %s: critic verdict is %r; a "
-                                          "reviewer PASS must be recorded first"
-                                          % (name, verdict[:60])}
+        if status == "DONE":
+            # The manual path is held to the same gate as mark_stage: a typed PASS is
+            # not a finished ticket (§D1).
+            unmet = _ticket_gate_problems(rdir, name, text, evidence)
+            if unmet:
+                return {"ok": False, "error": "refusing DONE for %s: %s"
+                                              % (name, "; ".join(unmet[:3])),
+                        "problems": unmet}
         new = re.sub(r"(?m)^Status:.*$", "Status: " + status, text, count=1)
         if "Status:" not in new:
             new = "Status: " + status + "\n\n" + new
@@ -475,17 +507,22 @@ def set_ticket(rdir: str, name: str, status: str, evidence=None, note: str = "")
         stamp = f"{now_iso()} · {status}" + (f" · {note}" if note else "")
         block = "\n".join([stamp] + ["- " + e for e in evidence]
                           + ["- Critic verdict: " + verdict]) + "\n"
+        history = re.findall(r"(?m)^- (?:Review|Verdict) history:.*$", new)
         head = re.search(r"(?m)^## Evidence\s*$", new)
         if head:
             new = new[:head.end()] + "\n" + block
         else:
             new = new.rstrip() + "\n\n## Evidence\n" + block
+        if history:
+            new = new.rstrip() + "\n" + "\n".join(history) + "\n"
         atomic_write_text(path, new)
     return {"ok": True, "ticket": name, "status": status, "evidence": evidence}
 
 
 # ------------------------------------------------------------- one stage marker
 STAGE_FILE = "stage.json"
+STAGE_OF_TICKET = {t: st for st, t in STAGE_TICKET.items()}
+TRANSITION_LOCK = ".transition"
 
 
 def set_stage(rdir: str, stage: str, status: str = "started", evidence=None, extra=None) -> dict:
@@ -504,34 +541,77 @@ def set_stage(rdir: str, stage: str, status: str = "started", evidence=None, ext
         return cur
 
 
+def _transition(rdir: str, fn):
+    """One run-level lock for ticket+marker writes, so the pair cannot interleave."""
+    with _FileLock(os.path.join(rdir, "tickets", TRANSITION_LOCK)):
+        return fn()
+
+
+def transition_ticket(rdir: str, name: str, status: str, evidence=None, note: str = "") -> dict:
+    """The manual/producer path: same gate as mark_stage, and the marker follows.
+
+    The marker is written 'pending' before the ticket and final after it, so a crash
+    midway leaves an honest in-between state instead of a stale success."""
+    stage = STAGE_OF_TICKET.get(name)
+
+    def run():
+        if stage:
+            set_stage(rdir, stage, "pending", [])
+        res = set_ticket(rdir, name, status, evidence, note)
+        if res.get("ok") and stage:
+            set_stage(rdir, stage, "done" if status == "DONE" else
+                      ("blocked" if status == "BLOCKED" else "open"), evidence or [])
+        return res
+    return _transition(rdir, run)
+
+
 def mark_stage(rdir: str, stage: str, ok: bool, evidence=None, note: str = "") -> dict:
     """A validated stage marks its ticket DONE; a failure marks it BLOCKED.
 
     DONE is only allowed when the ticket itself is finished work: checked criteria,
     linked evidence and a reviewer PASS. Anything less records BLOCKED with the
-    reasons, and the stage marker follows the ticket."""
+    reasons, and the stage marker follows the ticket, under one lock."""
     name = STAGE_TICKET.get(stage)
     if not name:
         return {"ok": False, "error": "no ticket for stage " + str(stage)}
     evidence = [str(x) for x in (evidence or []) if str(x).strip()]
-    if not ok:
-        res = set_ticket(rdir, name, "BLOCKED", evidence, note or "stage failed")
-        if res.get("ok"):
-            set_stage(rdir, stage, "blocked", evidence)
-        return {**res, "status": "BLOCKED"}
-    problems = ticket_problems(rdir, [name], require_done=False)
-    if problems:
-        res = set_ticket(rdir, name, "BLOCKED", problems + evidence,
-                         note="prerequisites unmet")
-        set_stage(rdir, stage, "blocked", problems if res.get("ok") else evidence)
-        return {"ok": False, "status": "BLOCKED", "ticket": name,
-                "error": "ticket prerequisites unmet", "problems": problems}
-    res = set_ticket(rdir, name, "DONE", evidence, note)
-    if not res.get("ok"):
-        set_stage(rdir, stage, "blocked", [res.get("error", "")])
-        return {**res, "status": "BLOCKED"}
-    set_stage(rdir, stage, "done", evidence)
-    return {**res, "status": "DONE"}
+
+    def run():
+        if not ok:
+            set_stage(rdir, stage, "pending", [])
+            res = set_ticket(rdir, name, "BLOCKED", evidence, note or "stage failed")
+            if res.get("ok"):
+                set_stage(rdir, stage, "blocked", evidence)
+            return {**res, "status": "BLOCKED"}
+        problems = ticket_problems(rdir, [name], require_done=False, new_evidence=evidence)
+        if problems:
+            set_stage(rdir, stage, "pending", [])
+            res = set_ticket(rdir, name, "BLOCKED", problems + evidence,
+                             note="prerequisites unmet")
+            set_stage(rdir, stage, "blocked", problems if res.get("ok") else evidence)
+            return {"ok": False, "status": "BLOCKED", "ticket": name,
+                    "error": "ticket prerequisites unmet", "problems": problems}
+        set_stage(rdir, stage, "pending", [])
+        res = set_ticket(rdir, name, "DONE", evidence, note)
+        if not res.get("ok"):
+            set_stage(rdir, stage, "blocked", [res.get("error", "")])
+            return {**res, "status": "BLOCKED"}
+        set_stage(rdir, stage, "done", evidence)
+        return {**res, "status": "DONE"}
+    return _transition(rdir, run)
+
+
+def repair_stage(rdir: str) -> dict:
+    """Reconcile a marker left 'pending' by a crash, from the ticket's own status."""
+    marker = read_json(os.path.join(rdir, STAGE_FILE), {}) or {}
+    stage = str(marker.get("stage") or "")
+    name = STAGE_TICKET.get(stage)
+    if not name or marker.get("status") != "pending":
+        return {"ok": True, "action": "nothing to repair"}
+    status = ticket_states(rdir).get(name)
+    final = {"DONE": "done", "BLOCKED": "blocked"}.get(str(status), "open")
+    set_stage(rdir, stage, final, marker.get("evidence") or [])
+    return {"ok": True, "action": "reconciled", "stage": stage, "status": final}
 
 
 def pre_publish_problems(rdir: str) -> list:

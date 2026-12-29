@@ -388,17 +388,19 @@ def record_lineage(rdir):
     return {"ok": True, "lineage": cur}
 
 
+LINEAGE_FIELDS = (("script", SCRIPT), ("tts", TTS), ("voice", VOICE), ("stt", STT))
+
+
 def lineage_problems(rdir):
-    """(problems, notes): does the approved lineage still describe these files?"""
+    """(problems, notes): does the approved lineage describe these files, all of them?
+
+    Every field is required on both sides. A missing TTS file, an empty voice hash or a
+    QA record that never passed is a missing approval, not an absent comparison (§D4)."""
     problems, notes = [], {}
-    has_script = os.path.isfile(os.path.join(rdir, SCRIPT))
-    qa_path = os.path.join(rdir, QA)
-    if not has_script and not os.path.isfile(qa_path):
-        notes["lineage"] = "not recorded (no 04_script.md and no 05_qa.json)"
-        return problems, notes
     cur = lineage(rdir)
     notes["script_sha256"] = cur["script"]
     notes["tts_sha256"] = cur["tts"]
+    qa_path = os.path.join(rdir, QA)
     qa = {}
     if os.path.isfile(qa_path):
         try:
@@ -407,15 +409,18 @@ def lineage_problems(rdir):
             qa = {}
     else:
         problems.append("no 05_qa.json: the spoken script has no recorded approval (lineage missing)")
-        return problems, notes
+    if qa and qa.get("passed") is not True:
+        problems.append("05_qa.json has not passed: no approved spoken body to track")
     problems.extend(draft_script_problems(rdir))
-    rec = qa.get("lineage") or {}
-    if not isinstance(rec, dict) or not rec:
+    rec = qa.get("lineage") if isinstance(qa.get("lineage"), dict) else {}
+    if qa and not rec:
         problems.append("05_qa.json holds no script/TTS/voice/STT lineage record")
-        return problems, notes
-    for key, label in (("script", "04_script.md"), ("tts", "07_tts.txt"),
-                       ("voice", "audio/vo-final.mp3"), ("stt", "audio/stt-words.json")):
-        if rec.get(key) and cur.get(key) and rec[key] != cur[key]:
+    for key, label in LINEAGE_FIELDS:
+        if not cur.get(key):
+            problems.append("%s is missing or empty: the lineage cannot be established" % label)
+        elif rec and not rec.get(key):
+            problems.append("05_qa.json records no %s hash (approval predates the file)" % label)
+        elif rec and rec[key] != cur[key]:
             problems.append("%s changed since QA: the approval was for the hashed body" % label)
     return problems, notes
 
@@ -457,39 +462,43 @@ def _word_number(tokens):
 
 
 def number_tokens(text):
-    """Every number a reader sees, as canonical digit strings.
+    """Every number a reader hears, as canonical digit strings, IN ORDER.
 
-    '2,075' -> '2075'; 'two thousand and seventy five' -> '2075'. Magnitudes are
-    folded in ('2 million' -> '2000000') so the comparison is about the figure, not
-    the spelling."""
+    '2,075' -> '2075'; 'two thousand and seventy five' -> '2075'. Digits and number
+    words are read in one pass so the returned list follows the sentence, which is what
+    lets the gate compare occurrences rather than a set."""
     text = str(text or "")
     out = []
-    for m in re.finditer(r"\d+(?:[.,]\d{3})*(?:\.\d+)?", text):
-        tok = m.group(0).replace(",", "")
-        tail = text[m.end():m.end() + 20].lstrip().lower()
-        mult = 1
-        for word, factor in (("million", 10 ** 6), ("billion", 10 ** 9), ("thousand", 1000)):
-            if tail.startswith(word):
-                mult = factor
-                break
-        try:
-            val = float(tok) * mult
-            out.append(str(int(val)) if val == int(val) else ("%g" % val))
-        except ValueError:
-            continue
-    toks = [(m.start(), m.group(0).lower()) for m in re.finditer(r"[A-Za-z]+", text)]
+    toks = [(m.start(), m.end(), m.group(0)) for m in re.finditer(r"\d[\d,.]*|[A-Za-z]+", text)]
     i = 0
     while i < len(toks):
-        if toks[i][1] in _UNITS or toks[i][1] in _TENS or toks[i][1] in _SCALES:
-            run = [toks[i][1]]
+        start, end, tok = toks[i]
+        if tok[0].isdigit():
+            digits = tok.replace(",", "").rstrip(".")
+            tail = text[end:end + 20].lstrip().lower()
+            mult = 1
+            for word, factor in (("million", 10 ** 6), ("billion", 10 ** 9), ("thousand", 1000)):
+                if tail.startswith(word):
+                    mult = factor
+                    break
+            try:
+                val = float(digits) * mult
+                out.append(str(int(val)) if val == int(val) else ("%g" % val))
+            except ValueError:
+                pass
+            i += 1
+            continue
+        word = tok.lower()
+        if word in _UNITS or word in _TENS or word in _SCALES:
+            run = [word]
             j = i + 1
-            while j < len(toks) and (toks[j][1] in _UNITS or toks[j][1] in _TENS
-                                     or toks[j][1] in _SCALES or toks[j][1] == "and"):
-                # adjacent only: nothing but spaces, hyphens or "and" between them
-                gap = text[toks[j - 1][0] + len(toks[j - 1][1]):toks[j][0]]
+            while j < len(toks) and (toks[j][2].lower() in _UNITS or toks[j][2].lower() in _TENS
+                                     or toks[j][2].lower() in _SCALES
+                                     or toks[j][2].lower() == "and"):
+                gap = text[toks[j - 1][1]:toks[j][0]]
                 if not re.fullmatch(r"[\s-]*(?:and[\s-]+)?", gap, re.I):
                     break
-                run.append(toks[j][1])
+                run.append(toks[j][2].lower())
                 j += 1
             val = _word_number(run)
             if val is not None:
@@ -508,16 +517,22 @@ def numeric_gate(script_text, words):
     and are recorded for review instead of failing the run."""
     wtext = " ".join(str(w.get("text", "")) for w in (words or []))
     a, b = number_tokens(script_text), number_tokens(wtext)
-    sa, sb = set(a), set(b)
     problems, notes = [], {}
-    missing = sorted(sa - sb)
-    extra = sorted(sb - sa)
-    if missing:
-        problems.append("number(s) in the script never spoken in the STT word list: "
-                        "script %s; stt %s" % (", ".join(missing[:6]),
-                                               ", ".join(extra[:6]) or "none"))
     notes["script_numbers"] = len(a)
     notes["stt_numbers"] = len(b)
+    if a == b:
+        return problems, notes
+    # A set comparison passed a changed occurrence whenever the right value appeared
+    # elsewhere (§D5). Compare position by position and name the first difference.
+    first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    got = b[first] if first < len(b) else "nothing"
+    want = a[first] if first < len(a) else "nothing"
+    problems.append("number %d in the spoken script is %s but the STT word list has %s "
+                    "(script %s; stt %s)" % (first + 1, want, got,
+                                             ", ".join(a[:8]) or "none",
+                                             ", ".join(b[:8]) or "none"))
+    if len(a) != len(b):
+        problems.append("number count differs: script %d, stt %d" % (len(a), len(b)))
     return problems, notes
 
 
@@ -566,48 +581,103 @@ def parse_critic(text):
     return {"ok": not problems, "scores": scores, "verdict": verdict, "problems": problems}
 
 
+def _critic_history(rdir, entry):
+    """Append every critic reply to a history file: a rejected reply is still evidence."""
+    path = os.path.join(rdir, "05_critic_history.jsonl")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
 def record_critic(rdir, text, reviewer, rewrite=False):
-    """Persist a critic reply only if it is complete, explicit and PASS, bound to the
-    script hash it reviewed. A FAIL is a request for a rewrite, not a record."""
+    """Persist a critic reply bound to the script hash it reviewed.
+
+    A complete PASS is the only reply that can close a draft, but EVERY reply is
+    written to 05_critic.md and to the history: a later FAIL must stop an earlier PASS
+    from being reused (§D3)."""
     parsed = parse_critic(text)
-    if not parsed["ok"]:
-        return {"ok": False, "error": "; ".join(parsed["problems"]),
-                "scores": parsed["scores"]}
-    if parsed["verdict"] != "PASS":
-        return {"ok": False, "error": "critic verdict is FAIL: rewrite the script and get "
-                                      "a new PASS before the draft can close"}
     body = script_body(rdir)
     if not body:
         return {"ok": False, "error": "no 04_script.md to bind the critic record to"}
-    head = "# 05_critic.md\n\n"
-    record = (head + str(text).strip()
+    at = lineage(rdir)["at"]
+    _critic_history(rdir, {"at": at, "reviewer": reviewer, "verdict": parsed["verdict"],
+                           "scores": parsed["scores"], "problems": parsed["problems"],
+                           "script_hash": body_hash(body)})
+    record = ("# 05_critic.md\n\n" + str(text).strip()
               + "\n\n## Record\n- Reviewer: %s\n- Script hash: %s\n- Recorded: %s\n"
-              % (reviewer, body_hash(body), lineage(rdir)["at"]))
+              % (reviewer, body_hash(body), at))
     if rewrite:
         record += "- Rewrite note: %s\n" % str(rewrite)[:200]
+    if not parsed["ok"]:
+        record += "- Record rejected: %s\n" % "; ".join(parsed["problems"])[:300]
     write_json(os.path.join(rdir, "05_critic.parse.json"), parsed)
     with open(os.path.join(rdir, CRITIC_FILE), "w", encoding="utf-8") as f:
         f.write(record)
+    if not parsed["ok"]:
+        return {"ok": False, "written": True, "error": "; ".join(parsed["problems"]),
+                "scores": parsed["scores"]}
+    if parsed["verdict"] != "PASS":
+        return {"ok": False, "written": True,
+                "error": "critic verdict is FAIL: rewrite the script and get a new PASS "
+                         "before the draft can close"}
     return {"ok": True, "scores": parsed["scores"], "verdict": "PASS"}
 
 
+def _norm_claim(text):
+    return " ".join(re.findall(r"[a-z0-9]+", str(text).lower()))
+
+
 def record_factcheck(rdir, claims, reviewer):
-    """A source-linked fact-check record for ticket 04, biblical claims included."""
-    rows = []
+    """A source-linked fact-check record for ticket 04, biblical claims included.
+
+    A claim is only a record of this script when the claim text appears in the spoken
+    body and names an opened https source. Every scripture reference the script makes
+    must be covered by a claim of its own (§D3, R7)."""
+    body = script_body(rdir)
+    if not body:
+        return {"ok": False, "error": "no 04_script.md to bind the fact-check to"}
+    rows, problems = [], []
     for c in claims or []:
         if not isinstance(c, dict):
             return {"ok": False, "error": "each claim must be an object"}
+        claim = str(c.get("claim") or "").strip()
         url = str(c.get("source_url") or "").strip()
-        if not url.startswith("http"):
-            return {"ok": False, "error": "claim %r has no opened source URL" % str(c.get("claim"))[:60]}
-        rows.append({"claim": str(c.get("claim") or ""), "source_url": url,
+        if not claim:
+            return {"ok": False, "error": "a fact-check row with no claim text is not a record"}
+        if not re.match(r"^https://\S+\.\S+", url):
+            return {"ok": False, "error": "claim %r has no opened https source URL"
+                                          % claim[:60]}
+        if _norm_claim(claim) not in _norm_claim(body):
+            problems.append("claim %r does not appear in the spoken script" % claim[:60])
+        rows.append({"claim": claim, "source_url": url,
                      "kind": str(c.get("kind") or "fact")})
     if not rows:
         return {"ok": False, "error": "no claims: a fact-check with nothing checked is not a record"}
+    have = {_norm_claim(r["claim"]) for r in rows}
+    for ref in scripture_refs(body):
+        if not any(_norm_claim(ref) in h for h in have):
+            problems.append("scripture reference %r is not covered by a fact-check row" % ref)
+    if problems:
+        return {"ok": False, "error": "; ".join(problems[:4])}
     write_json(os.path.join(rdir, FACTCHECK_FILE),
                {"reviewer": reviewer, "verdict": "PASS", "claims": rows,
-                "script_hash": body_hash(script_body(rdir)), "at": lineage(rdir)["at"]})
+                "script_hash": body_hash(body), "at": lineage(rdir)["at"]})
     return {"ok": True, "claims": len(rows)}
+
+
+SCRIPTURE_RE = re.compile(
+    r"\b(?:Genesis|Exodus|Leviticus|Numbers|Deuteronomy|Joshua|Judges|Ruth|1\s?Samuel|"
+    r"2\s?Samuel|1\s?Kings|2\s?Kings|1\s?Chronicles|2\s?Chronicles|Ezra|Nehemiah|Esther|"
+    r"Job|Psalms?|Proverbs|Ecclesiastes|Song of (?:Solomon|Songs)|Isaiah|Jeremiah|"
+    r"Lamentations|Ezekiel|Daniel|Hosea|Joel|Amos|Obadiah|Jonah|Micah|Nahum|Habakkuk|"
+    r"Zephaniah|Haggai|Zechariah|Malachi|Matthew|Mark|Luke|John|Acts|Romans|"
+    r"1\s?Corinthians|2\s?Corinthians|Galatians|Ephesians|Philippians|Colossians|"
+    r"1\s?Thessalonians|2\s?Thessalonians|1\s?Timothy|2\s?Timothy|Titus|Philemon|"
+    r"Hebrews|James|1\s?Peter|2\s?Peter|1\s?John|2\s?John|3\s?John|Jude|Revelation)"
+    r"\s+\d{1,3}:\d{1,3}\b", re.I)
+
+
+def scripture_refs(text):
+    return [m.group(0) for m in SCRIPTURE_RE.finditer(str(text or ""))]
 
 
 def review_problems(rdir):
@@ -642,13 +712,43 @@ def review_problems(rdir):
             fc = {}
         if fc.get("verdict") != "PASS" or not fc.get("reviewer"):
             problems.append("fact-check record has no reviewer PASS")
-        if not (fc.get("claims") and all(str(c.get("source_url", "")).startswith("http")
-                                         for c in fc["claims"])):
+        body_now = script_body(rdir)
+        rows = fc.get("claims") if isinstance(fc.get("claims"), list) else []
+        if not rows:
             problems.append("fact-check record has no source-linked claims")
-        if fc.get("script_hash") and body_hash(script_body(rdir)) and \
-                fc["script_hash"] != body_hash(script_body(rdir)):
+        elif not all(re.match(r"^https://\S+\.\S+", str(c.get("source_url", "")))
+                     for c in rows):
+            problems.append("fact-check record has a claim with no opened https source URL")
+        elif body_now and not all(_norm_claim(c.get("claim")) in _norm_claim(body_now)
+                                  for c in rows):
+            problems.append("fact-check record contains a claim that is not in the script")
+        covered = {_norm_claim(c.get("claim")) for c in rows}
+        for ref in scripture_refs(body_now):
+            if not any(_norm_claim(ref) in c for c in covered):
+                problems.append("scripture reference %r is not covered by the fact-check"
+                                % ref)
+        if not fc.get("script_hash"):
+            problems.append("fact-check record is not bound to a script hash (unbound)")
+        elif body_now and fc["script_hash"] != body_hash(body_now):
             problems.append("fact-check record is stale for the current 04_script.md")
     return problems
+
+
+def draft_ready(rdir):
+    """(ok, problems): may this draft close? QA on the approved body, a current
+    script-bound critic PASS and a bound fact-check. A generic ticket PASS is not one."""
+    problems, _ = lineage_problems(rdir)
+    problems.extend(draft_script_problems(rdir))
+    problems.extend(review_problems(rdir))
+    qa_path = os.path.join(rdir, QA)
+    if os.path.isfile(qa_path):
+        try:
+            qa = json.load(open(qa_path, encoding="utf-8")) or {}
+        except Exception:
+            qa = {}
+        if qa.get("passed") is not True:
+            problems.append("QA has not passed for the current draft")
+    return (not problems), problems
 
 
 def write_json(p, d):
@@ -706,7 +806,8 @@ def ensure_current_qa(rdir):
     res = evaluate(draft, facts, track)
     failures = list(res["failures"]) + draft_script_problems(rdir)
     warnings = list(res["warnings"])
-    passed = bool(res["passed"]) and not stale and (not has_existing or legacy_pass or hash_match)
+    passed = (bool(res["passed"]) and not stale and not failures
+              and (not has_existing or legacy_pass or hash_match))
     if stale:
         failures.append("QA is stale for the current 04_draft.json; run studio.py draft again first")
     elif has_existing and not passed and not res["failures"]:
