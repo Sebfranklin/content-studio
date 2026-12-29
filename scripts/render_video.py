@@ -547,7 +547,8 @@ def build_cues(words, limit=CAPTION_LIMIT, per_cue=WORDS_PER_CUE):
         if not c:
             continue
         out.append({"start": c[0]["start"], "end": max(c[-1]["end"], c[0]["start"] + 0.4),
-                    "text": " ".join(x["text"] for x in c)})
+                    "text": " ".join(x["text"] for x in c),
+                    "words": [dict(w) for w in c]})
     # A caption that ends after the next begins is unreadable: clamp every gap.
     for i in range(len(out) - 1):
         out[i]["end"] = min(out[i]["end"], out[i + 1]["start"] - 0.02)
@@ -584,13 +585,47 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """ % (W, H, SAFE_BOTTOM)
 
 
-def write_ass(path, cues):
+HIGHLIGHT_COLOUR = "&H4AB3E0&"    # gold, BGR order, drawn over the white words
+BASE_COLOUR = "&HFFFFFF&"
+
+
+def _word_line(words, active):
+    """The whole line, with the word being spoken in the accent colour."""
+    parts = []
+    for i, w in enumerate(words):
+        token = ass_text(w["text"])
+        if i == active:
+            parts.append("{\\1c" + HIGHLIGHT_COLOUR + "}" + token + "{\\1c" + BASE_COLOUR + "}")
+        else:
+            parts.append(token)
+    return " ".join(parts)
+
+
+def write_ass(path, cues, highlight=True):
+    """One event per word, so the spoken word is painted as it is said.
+
+    Timing is the STT word boundary, never an estimate: a word starts when it is spoken
+    and holds until the next word starts; the last word holds to the end of its line.
+    """
     lines = [ASS_HEADER]
+    events = 0
     for c in cues:
-        lines.append("Dialogue: 0,%s,%s,Cap,,0,0,0,,{\\fad(70,60)}%s" % (
-            ass_time(c["start"]), ass_time(c["end"]), ass_text(c["text"])))
+        words = c.get("words") or []
+        if not highlight or not words:
+            lines.append("Dialogue: 0,%s,%s,Cap,,0,0,0,,{\\fad(70,60)}%s" % (
+                ass_time(c["start"]), ass_time(c["end"]), ass_text(c["text"])))
+            events += 1
+            continue
+        for i, w in enumerate(words):
+            start = float(w.get("start", c["start"]))
+            end = float(words[i + 1]["start"]) if i + 1 < len(words) else float(c["end"])
+            if end <= start:
+                end = start + 0.12
+            lines.append("Dialogue: 0,%s,%s,Cap,,0,0,0,,{\\fad(40,30)}%s" % (
+                ass_time(start), ass_time(end), _word_line(words, i)))
+            events += 1
     layout.atomic_write_text(path, "\n".join(lines) + "\n")
-    return len(cues)
+    return events
 
 
 # ---------------------------------------------------------------------- motion
