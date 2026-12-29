@@ -50,6 +50,44 @@ def compact(out):
     reasoning = str(out.get("reasoning") or "")[:300]
     return {"setting": setting, "objects": objs[:14], "text": str(txt or "")[:200], "reasoning": reasoning}
 
+def check_local_attachments(paths, min_bytes=1024):
+    """Prove each local image really is a readable picture before it is attached.
+
+    Uploaded is not attached and a path is not a picture: this checks the file
+    exists, has bytes, and ffprobe decodes an image stream out of it. Every caller
+    that mentions a local image (render scenes, the stickman reference) goes
+    through here so there is one answer to "is that actually an image?".
+
+    Returns {ok, checked, bad:[{path, why}]}.
+    """
+    import subprocess
+    bad = []
+    checked = 0
+    for p in paths:
+        checked += 1
+        if not p or not os.path.isfile(p):
+            bad.append({"path": str(p), "why": "missing"})
+            continue
+        size = os.path.getsize(p)
+        if size < min_bytes:
+            bad.append({"path": str(p), "why": "only %d bytes" % size})
+            continue
+        try:
+            out = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=width,height", "-of", "json", p],
+                capture_output=True, text=True, timeout=30)
+            if out.returncode != 0:
+                bad.append({"path": str(p), "why": "not decodable: " + (out.stderr or "")[:100]})
+                continue
+            streams = (json.loads(out.stdout or "{}") or {}).get("streams") or []
+            if not streams or not streams[0].get("width"):
+                bad.append({"path": str(p), "why": "no image stream"})
+        except Exception as e:
+            bad.append({"path": str(p), "why": str(e)[:120]})
+    return {"ok": not bad, "checked": checked, "bad": bad}
+
+
 def sail_critic(prompt, timeout=180):
     import urllib.request
     body = json.dumps({"model": "deepseek-v4.1-flash-asap", "messages": [{"role": "user", "content": prompt}],
@@ -61,11 +99,17 @@ def sail_critic(prompt, timeout=180):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run-id", required=True)
+    ap.add_argument("--run-id", default="", help="run id, or empty with --attachments")
     ap.add_argument("--critic", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", default="visual")
+    ap.add_argument("--attachments", nargs="*", default=[],
+                    help="only prove these local images are readable, then exit")
     a = ap.parse_args()
+    if a.attachments:
+        res = check_local_attachments(a.attachments)
+        print(json.dumps(res, indent=1))
+        return 0 if res["ok"] else 2
     rdir = os.path.join(ROOT, "runs", a.run_id)
     seg_path = os.path.join(rdir, "shorts", "segments_fast.json")
     al_path = os.path.join(rdir, "shorts", "aligned_fast.json")

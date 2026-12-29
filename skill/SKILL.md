@@ -92,6 +92,13 @@ Posting-time alerts come from cron using `studio.py remind TRACK SLOT`. Each rem
 - Do not touch lead-gen files or the shared `content-bot` service.
 
 
+## One layout, one render command (2026-12-29)
+
+- A run has one canonical layout: `08_caption.md`, `09_plan.md`, `shots.json`, `audio/vo-final.mp3`, `audio/stt-words.json`, `scenes/scenes.json`, `out/`. `python3 scripts/studio.py normalize RUN_ID` imports an older layout (39e4-style `shots-pre.json`, 0217-style `shorts/`) without deleting anything; a second, different copy is refused, not guessed.
+- `studio.py new` resumes the open run when the idea matches one, and stops with a list when several match. `--resume RUN_ID` is the exact path. `studio.py status RUN_ID` prints the stage, the 13 ticket states and anything still missing.
+- The film is one command: `python3 scripts/render_video.py RUN_ID` builds captions from the word timings, renders each scene with its own camera move, mixes voice with licensed music/SFX when they are in `audio/music` and `audio/sfx`, encodes HEVC under 25 MB through `encode_video.py`, and writes `out/index.html` only after the file passes its checks. `--validate-only` answers "would this run render?" without rendering.
+- Ticket files are receipts: a validated stage marks its ticket DONE with the artefact that proved it; a failure marks it BLOCKED and never DONE. The critic line stays PENDING REVIEW until a reviewer writes it.
+
 ## Workbook and tickets live in content-playbook
 
 The workbook is the `content-playbook` skill at `~/.agents/skills/content-playbook/SKILL.md`.

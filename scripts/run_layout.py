@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""run_layout.py - one canonical run layout, resumable runs, honest ticket evidence.
+
+Usage:
+  import run_layout as rl
+  rl.normalize(rdir)                  # non-destructive import of a legacy layout
+  rl.in_progress("personal")          # runs of a track that are not finished
+  rl.set_ticket(rdir, "01-research.md", "DONE", ["02_facts.json 14 sources"])
+  rl.mark_stage(rdir, "research", True, ["02_facts.json 14 sources"])
+
+Why: two finished runs used two different layouts (39e4: shots-pre.json + audio/*,
+0217: shorts/shots.json + shorts/tts_fast.mp3), so every later step had to know
+both. Here is the one layout, the import that keeps the old files untouched, and
+the resume lookup that stops a second run being created for the same work.
+
+Canonical layout (the only paths a renderer may read):
+  runs/<run_id>/08_caption.md
+  runs/<run_id>/09_plan.md
+  runs/<run_id>/shots.json            [{shot|scene, start, end, line|spoken, ...}]
+  runs/<run_id>/audio/vo-final.mp3
+  runs/<run_id>/audio/stt-words.json  {"timing":"seconds","words":[{text,start,end}]}
+  runs/<run_id>/scenes/scenes.json    {"count":N,"scenes":[{scene,file,...}]}
+  runs/<run_id>/out/
+
+Exit codes used by the CLI: 0 ok, 2 conflict/blocked, 3 bad arguments.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+from datetime import datetime, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+RUNS = os.path.join(ROOT, "runs")
+
+CAPTION = "08_caption.md"
+PLAN = "09_plan.md"
+SHOTS = "shots.json"
+VOICE = "audio/vo-final.mp3"
+WORDS = "audio/stt-words.json"
+SCENES = "scenes/scenes.json"
+OUTDIR = "out"
+
+# Every place a legacy run put each artefact. Order is preference, not truth:
+# a second copy that differs is a conflict, never a silent pick.
+_LEGACY = {
+    "shots": ["shots-pre.json", "shorts/shots.json", "shotlist.json"],
+    "words": ["audio/stt-words.json", "shorts/tts_words_fast.json",
+              "shorts/stt_words.json", "audio/words.json"],
+    "voice": ["audio/vo-final.mp3", "shorts/tts_fast.mp3", "audio/vo-raw.mp3",
+              "shorts/tts_emotional.mp3"],
+}
+
+# Stage name -> the ticket file that owns it. A stage validates or it does not.
+TICKETS = [
+    "00-prior-lessons.md", "01-research.md", "02-packaging.md", "03-hooks.md",
+    "04-script-story.md", "05-engagement.md", "06-image-prompts.md",
+    "07-voiceover.md", "08-captions-sync.md", "09-video-build.md",
+    "10-sound-design.md", "11-qa-delivery.md", "12-critic-review.md",
+]
+STAGE_TICKET = {
+    "prior_lessons": "00-prior-lessons.md",
+    "research": "01-research.md",
+    "packaging": "02-packaging.md",
+    "hooks": "03-hooks.md",
+    "draft": "04-script-story.md",
+    "engagement": "05-engagement.md",
+    "image_prompts": "06-image-prompts.md",
+    "voiceover": "07-voiceover.md",
+    "captions": "08-captions-sync.md",
+    "render": "09-video-build.md",
+    "sound": "10-sound-design.md",
+    "delivery": "11-qa-delivery.md",
+    "critic": "12-critic-review.md",
+}
+TERMINAL_STAGES = {"posted", "dropped", "delivered", "complete", "archived"}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _real(path: str) -> str:
+    """Resolve the path first: runs/ is a symlink and os.replace would swap the link."""
+    return os.path.realpath(path)
+
+
+def _sha(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class _FileLock:
+    """One writer per file, held across processes."""
+
+    def __init__(self, path: str):
+        self.path = _real(path) + ".lock"
+        self.fh = None
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.fh = open(self.path, "a+", encoding="utf-8")
+        fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.fh.close()
+
+
+def atomic_write_json(path: str, data) -> None:
+    target = _real(path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = target + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, target)
+
+
+def atomic_write_text(path: str, text: str) -> None:
+    target = _real(path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = target + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, target)
+
+
+def read_json(path: str, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+# ---------------------------------------------------------------- words schema
+
+def canonical_words(raw, hint_duration=None):
+    """AssemblyAI transcripts (milliseconds) and TTS word lists (seconds) -> one shape.
+
+    The unit guess is the risky part: 0..300 is 0.3 s in one file and 300 ms in
+    another. Pass hint_duration (the voice clip length) and the closer reading
+    wins; without it, a list whose last word ends past 60 is read as milliseconds,
+    and the conversion is recorded either way.
+    """
+    if isinstance(raw, dict) and isinstance(raw.get("words"), list):
+        words, timing = raw["words"], raw.get("timing")
+    elif isinstance(raw, list):
+        words, timing = raw, None
+    else:
+        raise ValueError("stt words: expected a list or an object with a words list")
+    rows = []
+    for w in words:
+        if not isinstance(w, dict):
+            continue
+        text = str(w.get("text") or w.get("word") or "").strip()
+        if not text:
+            continue
+        try:
+            start = float(w.get("start"))
+            end = float(w.get("end"))
+        except (TypeError, ValueError):
+            continue
+        rows.append({"text": text, "start": start, "end": end})
+    if not rows:
+        raise ValueError("stt words: no timed words found")
+    last = max(r["end"] for r in rows)
+    convert = False
+    if timing not in ("milliseconds", "seconds"):
+        if hint_duration and last > 0:
+            as_seconds = abs(last - hint_duration)
+            as_millis = abs(last / 1000.0 - hint_duration)
+            convert = as_millis < as_seconds
+        elif last > 60:
+            convert = True
+    if convert:
+        for r in rows:
+            r["start"] = round(r["start"] / 1000.0, 3)
+            r["end"] = round(r["end"] / 1000.0, 3)
+        timing = "milliseconds"
+    return {
+        "timing": "seconds",
+        "converted_from": timing or "seconds",
+        "count": len(rows),
+        "words": rows,
+    }
+
+
+# ------------------------------------------------------------------- normalize
+
+def _candidates(rdir: str, kind: str):
+    out = []
+    for rel in _LEGACY[kind]:
+        p = os.path.join(rdir, rel)
+        if os.path.isfile(p):
+            out.append(rel)
+    return out
+
+
+def normalize(rdir: str, copy_legacy: bool = True) -> dict:
+    """Copy legacy artefacts into the canonical paths. Never deletes a legacy file.
+
+    Returns {ok, actions[], conflicts[], layout, missing[]}. A conflicting copy
+    (two different files that would land on the same canonical path) is rejected
+    whole: nothing is written and the caller sees both paths.
+    """
+    rdir = os.path.realpath(rdir)
+    if not os.path.isdir(rdir):
+        return {"ok": False, "error": "run dir not found", "conflicts": []}
+    actions, conflicts, missing = [], [], []
+    os.makedirs(os.path.join(rdir, "audio"), exist_ok=True)
+    os.makedirs(os.path.join(rdir, "scenes"), exist_ok=True)
+
+    # 1. shots.json: copy the one legacy file; two different ones is a conflict.
+    canon_shots = os.path.join(rdir, SHOTS)
+    cands = _candidates(rdir, "shots")
+    if not os.path.isfile(canon_shots):
+        if len(cands) > 1:
+            hashes = {c: _sha(os.path.join(rdir, c)) for c in cands}
+            if len(set(hashes.values())) > 1:
+                conflicts.append({"target": SHOTS, "copies": cands,
+                                  "why": "two different shot lists; pick one by hand"})
+            else:
+                cands = cands[:1]
+        if len(cands) == 1:
+            shutil.copy2(os.path.join(rdir, cands[0]), canon_shots)
+            actions.append({"from": cands[0], "to": SHOTS, "what": "shots"})
+    if not os.path.isfile(canon_shots):
+        missing.append(SHOTS)
+
+    # 2. audio/vo-final.mp3
+    canon_voice = os.path.join(rdir, VOICE)
+    cands = _candidates(rdir, "voice")
+    if not os.path.isfile(canon_voice) and cands:
+        if len(cands) > 1:
+            hashes = {c: _sha(os.path.join(rdir, c)) for c in cands}
+            if len(set(hashes.values())) > 1:
+                conflicts.append({"target": VOICE, "copies": cands,
+                                  "why": "two different voice takes; keep the delivered one"})
+                cands = []
+        if len(cands) == 1:
+            shutil.copy2(os.path.join(rdir, cands[0]), canon_voice)
+            actions.append({"from": cands[0], "to": VOICE, "what": "voice"})
+    if not os.path.isfile(canon_voice):
+        missing.append(VOICE)
+
+    # 3. audio/stt-words.json, written in canonical shape. A legacy file already
+    #    at this path is kept beside it under legacy/ before it is rewritten.
+    canon_words = os.path.join(rdir, WORDS)
+    source = None
+    for rel in _candidates(rdir, "words"):
+        source = rel
+        break
+    if conflicts:
+        return {"ok": False, "conflicts": conflicts, "actions": actions,
+                "missing": missing, "layout": "blocked"}
+    if source:
+        raw = read_json(os.path.join(rdir, source), None)
+        try:
+            canon = canonical_words(raw)
+        except Exception as e:
+            conflicts.append({"target": WORDS, "copies": [source], "why": str(e)})
+            return {"ok": False, "conflicts": conflicts, "actions": actions,
+                    "missing": missing, "layout": "blocked"}
+        current = read_json(canon_words, None)
+        if current != canon:
+            if os.path.isfile(canon_words) and current is not None:
+                legacy_dir = os.path.join(rdir, "legacy")
+                os.makedirs(legacy_dir, exist_ok=True)
+                bak = os.path.join(legacy_dir, os.path.basename(source) + ".raw.json")
+                if not os.path.isfile(bak):
+                    shutil.copy2(canon_words, bak)
+                    actions.append({"from": WORDS, "to": os.path.relpath(bak, rdir),
+                                    "what": "stt backup"})
+            atomic_write_json(canon_words, canon)
+            actions.append({"from": source, "to": WORDS, "what": "stt normalised",
+                            "timing": canon["converted_from"]})
+    if not os.path.isfile(canon_words):
+        missing.append(WORDS)
+
+    # 4. scenes/scenes.json is created by the download step, not here.
+    if not os.path.isfile(os.path.join(rdir, SCENES)):
+        missing.append(SCENES)
+    os.makedirs(os.path.join(rdir, OUTDIR), exist_ok=True)
+
+    return {"ok": not conflicts, "actions": actions, "conflicts": conflicts,
+            "missing": missing, "layout": "canonical" if not missing else "partial",
+            "run_dir": rdir, "at": now_iso()}
+
+
+# --------------------------------------------------------------------- tickets
+
+def ticket_path(rdir: str, name: str) -> str:
+    return os.path.join(rdir, "tickets", name)
+
+
+def set_ticket(rdir: str, name: str, status: str, evidence=None, note: str = "") -> dict:
+    """Rewrite one ticket's status and evidence atomically. Failures never land here."""
+    if name not in TICKETS:
+        return {"ok": False, "error": "unknown ticket " + str(name)}
+    path = ticket_path(rdir, name)
+    if not os.path.isfile(path):
+        return {"ok": False, "error": "ticket not found: " + name}
+    status = str(status).upper()
+    if status not in ("OPEN", "DONE", "BLOCKED"):
+        return {"ok": False, "error": "status must be OPEN, DONE or BLOCKED"}
+    evidence = [str(x) for x in (evidence or []) if str(x).strip()]
+    with _FileLock(path):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        new = re.sub(r"(?m)^Status:.*$", "Status: " + status, text, count=1)
+        if "Status:" not in new:
+            new = "Status: " + status + "\n\n" + new
+        # The critic column belongs to the reviewer: keep a PASS/FAIL verdict, and
+        # never let a passing stage claim it has been reviewed.
+        m = re.search(r"(?m)^- Critic verdict:\s*(.*)$", new)
+        verdict = (m.group(1).strip() if m else "OPEN") or "OPEN"
+        if status == "DONE" and verdict.upper() in ("OPEN", ""):
+            verdict = "PENDING REVIEW"
+        stamp = f"{now_iso()} · {status}" + (f" · {note}" if note else "")
+        block = "\n".join([stamp] + ["- " + e for e in evidence]
+                          + ["- Critic verdict: " + verdict]) + "\n"
+        head = re.search(r"(?m)^## Evidence\s*$", new)
+        if head:
+            new = new[:head.end()] + "\n" + block
+        else:
+            new = new.rstrip() + "\n\n## Evidence\n" + block
+        atomic_write_text(path, new)
+    return {"ok": True, "ticket": name, "status": status, "evidence": evidence}
+
+
+def mark_stage(rdir: str, stage: str, ok: bool, evidence=None, note: str = "") -> dict:
+    """A validated stage marks its ticket DONE; a failure marks it BLOCKED."""
+    name = STAGE_TICKET.get(stage)
+    if not name:
+        return {"ok": False, "error": "no ticket for stage " + str(stage)}
+    if not ok:
+        return set_ticket(rdir, name, "BLOCKED", evidence, note or "stage failed")
+    return set_ticket(rdir, name, "DONE", evidence, note)
+
+
+def ticket_states(rdir: str) -> dict:
+    out = {}
+    for name in TICKETS:
+        p = ticket_path(rdir, name)
+        if not os.path.isfile(p):
+            out[name] = "MISSING"
+            continue
+        m = re.search(r"(?m)^Status:\s*(\w+)", open(p, encoding="utf-8").read())
+        out[name] = m.group(1) if m else "MISSING"
+    return out
+
+
+# ---------------------------------------------------------------------- resume
+
+def stage_of(rdir: str) -> str:
+    return str((read_json(os.path.join(rdir, "stage.json"), {}) or {}).get("stage") or "")
+
+
+def delivered(rdir: str) -> bool:
+    """A run with a finished film or page is waiting on a person, not resumable work."""
+    out = os.path.join(rdir, OUTDIR)
+    if not os.path.isdir(out):
+        return False
+    for name in os.listdir(out):
+        low = name.lower()
+        if low == "index.html" or low.endswith((".mp4", ".mov", ".webm")):
+            return True
+    return False
+
+
+def in_progress(track: str, max_age_hours: float = 12.0, runs_dir: str | None = None):
+    """Runs of this track that are not finished, newest first.
+
+    A run with no stage marker but a fresh brief.json counts too: the crash that
+    loses the marker is exactly the case a resume exists for. Anything older than
+    max_age_hours is history, and a run that already holds a rendered film is
+    waiting on a person, not on a retry - neither is work in progress.
+    """
+    runs_dir = runs_dir or RUNS
+    now = datetime.now(timezone.utc).timestamp()
+    found = []
+    try:
+        names = sorted(os.listdir(runs_dir), reverse=True)
+    except OSError:
+        return found
+    for rid in names:
+        if rid.startswith(".") or rid.startswith("__"):
+            continue
+        rdir = os.path.join(runs_dir, rid)
+        if not os.path.isdir(rdir):
+            continue
+        brief = read_json(os.path.join(rdir, "brief.json"), None)
+        if not isinstance(brief, dict) or brief.get("track") != track:
+            continue
+        stage = stage_of(rdir)
+        if stage in TERMINAL_STAGES or delivered(rdir):
+            continue
+        newest = 0.0
+        for rel in ("stage.json", "brief.json", "04_draft.json"):
+            try:
+                newest = max(newest, os.path.getmtime(os.path.join(rdir, rel)))
+            except OSError:
+                pass
+        age_h = (now - newest) / 3600.0 if newest else 1e9
+        if age_h > max_age_hours:
+            continue
+        found.append({"run_id": rid, "stage": stage or "created",
+                      "slot": str(brief.get("slot", "")),
+                      "idea": str(brief.get("idea", ""))[:80],
+                      "age_hours": round(age_h, 2)})
+    found.sort(key=lambda r: r["age_hours"])
+    return found
+
+
+def similar_idea(a: str, b: str, threshold: float = 0.55) -> bool:
+    """Is the requested work the same work? Token overlap, stopwords dropped."""
+    stop = set("the a an of and or to in on for with is are was were be this that it its "
+               "what why how when who my your our about into from at as by do does did".split())
+
+    def toks(s):
+        return {w for w in re.findall(r"[a-z0-9]+", str(s).lower())
+                if len(w) > 2 and w not in stop}
+
+    A, B = toks(a), toks(b)
+    if not A or not B:
+        return False
+    return len(A & B) / min(len(A), len(B)) >= threshold
+
+
+def canonical_paths(rdir: str) -> dict:
+    return {
+        "caption": os.path.join(rdir, CAPTION),
+        "plan": os.path.join(rdir, PLAN),
+        "shots": os.path.join(rdir, SHOTS),
+        "voice": os.path.join(rdir, VOICE),
+        "words": os.path.join(rdir, WORDS),
+        "scenes": os.path.join(rdir, SCENES),
+        "out": os.path.join(rdir, OUTDIR),
+    }
+
+
+def main(argv):
+    import argparse
+
+    ap = argparse.ArgumentParser(description="run layout, resume and ticket state")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("normalize")
+    p.add_argument("run_id")
+    p = sub.add_parser("status")
+    p.add_argument("run_id")
+    p = sub.add_parser("resume")
+    p.add_argument("track", nargs="?", default="personal")
+    p = sub.add_parser("ticket")
+    p.add_argument("run_id")
+    p.add_argument("name", help="e.g. 09-video-build.md")
+    p.add_argument("status", choices=["OPEN", "DONE", "BLOCKED"])
+    p.add_argument("--evidence", action="append", default=[])
+    a = ap.parse_args(argv)
+    rdir = os.path.join(RUNS, getattr(a, "run_id", "")) if getattr(a, "run_id", "") else ""
+    if a.cmd in ("normalize", "status", "ticket") and not os.path.isdir(rdir):
+        print(json.dumps({"ok": False, "error": "run not found: " + a.run_id}))
+        return 3
+    if a.cmd == "normalize":
+        res = normalize(rdir)
+        print(json.dumps(res, indent=1))
+        return 0 if res.get("ok") else 2
+    if a.cmd == "status":
+        paths = canonical_paths(rdir)
+        missing = [k for k, p in paths.items() if k != "out" and not os.path.exists(p)]
+        print(json.dumps({"run_id": a.run_id, "stage": stage_of(rdir),
+                          "tickets": ticket_states(rdir), "missing": missing}, indent=1))
+        return 0
+    if a.cmd == "resume":
+        print(json.dumps({"track": a.track, "in_progress": in_progress(a.track)}, indent=1))
+        return 0
+    res = set_ticket(rdir, a.name, a.status, a.evidence)
+    print(json.dumps(res, indent=1))
+    return 0 if res.get("ok") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
