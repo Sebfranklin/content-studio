@@ -271,7 +271,7 @@ def normalize(rdir: str, copy_legacy: bool = True) -> dict:
     canon_words = os.path.join(rdir, WORDS)
     w_cands = _candidates(rdir, "words")
     if len(w_cands) > 1:
-        digests = {sha256_file(os.path.join(rdir, c)) for c in w_cands}
+        digests = {_sha(os.path.join(rdir, c)) for c in w_cands}
         if len(digests) > 1:
             conflicts.append({"target": WORDS, "copies": w_cands,
                               "why": "two different transcripts; keep the delivered one"})
