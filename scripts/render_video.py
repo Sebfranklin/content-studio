@@ -772,8 +772,11 @@ def mix_audio(rdir, silent, work, voice_dur, rows):
                                                              int(start * 1000), k))
         mix_labels.append("[sfx%d]" % k)
         idx += 1
+    # loudnorm aims at -1.5 dBTP but overshoots it (measured -1.1 dBTP on this film's
+    # first master), so a true-peak limiter sits after it: the ceiling is enforced, not
+    # aimed at (2026-12-31).
     filters.append("%samix=inputs=%d:duration=first:dropout_transition=2,"
-                   "loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
+                   "loudnorm=I=-14:TP=-2.5:LRA=11,alimiter=limit=0.66:level=false[aout]"
                    % ("".join(mix_labels), len(mix_labels)))
     mixed = os.path.join(work, "mix.wav")
     cmd += ["-filter_complex", ";".join(filters), "-map", "[aout]",
