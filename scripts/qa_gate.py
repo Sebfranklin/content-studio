@@ -437,6 +437,12 @@ _UNITS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six"
 _TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
          "seventy": 70, "eighty": 80, "ninety": 90}
 _SCALES = {"hundred": 100, "thousand": 1000, "million": 1000000, "billion": 1000000000}
+# Ordinals combine with a tens word ('twenty first' is 21) and with a decimal run
+# ('one point eight' is 1.8). Both are read aloud exactly like their digit form, so the
+# transcript's '21st' / '1.8' and the script's words are the same number (2026-12-31:
+# a word-numbered script failed the positional check against its own transcript).
+_ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+             "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9}
 
 
 def _word_number(tokens):
@@ -504,7 +510,30 @@ def number_tokens(text):
                     break
                 run.append(toks[j][2].lower())
                 j += 1
+            # decimal: 'one point eight' -> 1.8, 'two point nine' -> 2.9
+            decimal = None
+            if j + 1 < len(toks) and toks[j][2].lower() == "point" \
+                    and re.fullmatch(r"[\s-]*", text[toks[j - 1][1]:toks[j][0]] or " "):
+                k = j + 1
+                frac = []
+                while k < len(toks) and toks[k][2].lower() in _UNITS \
+                        and re.fullmatch(r"[\s-]*", text[toks[k - 1][1]:toks[k][0]] or " "):
+                    frac.append(_UNITS[toks[k][2].lower()])
+                    k += 1
+                if frac:
+                    decimal = (k, ".".join([str(_word_number(run))]
+                                            + [str(d) for d in frac]))
+            if decimal is not None:
+                i, digits = decimal
+                out.append(digits)
+                continue
             val = _word_number(run)
+            # ordinal compound: 'twenty first' -> 21
+            if (val is not None and len(run) == 1 and run[0] in _TENS and j < len(toks)
+                    and toks[j][2].lower() in _ORDINALS
+                    and re.fullmatch(r"[\s-]*", text[toks[j - 1][1]:toks[j][0]] or " ")):
+                val += _ORDINALS[toks[j][2].lower()]
+                j += 1
             if val is not None:
                 out.append(str(val))
                 i = j
